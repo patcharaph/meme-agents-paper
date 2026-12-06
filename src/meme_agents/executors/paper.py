@@ -1,0 +1,107 @@
+"""PaperExecutor: simulated fills from fetched prices with a fee + slippage model. No wallet, no keys."""
+
+from __future__ import annotations
+
+from ..config import RiskConfig
+from ..db import Database
+from ..models import Candidate, Fill, Position, Quote, TradeIntent
+from .base import EquityView, slippage_estimate_pct
+
+
+class PaperExecutor:
+    mode = "paper"
+
+    def __init__(self, db: Database, cfg: RiskConfig):
+        self.db = db
+        self.cfg = cfg
+        self.currency = cfg.quote_currency
+        if self.db.get("paper:cash") is None:
+            self.db.set("paper:cash", float(cfg.starting_equity))
+
+    # -- state -----------------------------------------------------------
+    @property
+    def cash(self) -> float:
+        return float(self.db.get("paper:cash"))
+
+    def _set_cash(self, v: float) -> None:
+        self.db.set("paper:cash", v)
+
+    def get_positions(self) -> list[Position]:
+        return self.db.open_positions(self.mode)
+
+    def get_equity(self) -> EquityView:
+        pv = sum(p.market_value for p in self.get_positions())
+        cash = self.cash
+        return EquityView(equity=cash + pv, cash=cash, positions_value=pv, currency=self.currency)
+
+    def price_of(self, c: Candidate) -> float:
+        return c.price_usd
+
+    def mark_to_market(self, quotes: dict[str, Quote]) -> None:
+        for p in self.get_positions():
+            q = quotes.get(p.mint)
+            if q and q.price_usd > 0:
+                self.db.mark_position(p.id, q.price_usd, max(p.high_water, q.price_usd), q.liquidity_usd)
+
+    def _slippage(self, notional: float, liquidity: float) -> float:
+        pc = self.cfg.paper
+        return slippage_estimate_pct(notional, liquidity, pc.base_slippage_pct, pc.impact_multiplier)
+
+    def _fee(self, notional: float) -> float:
+        return notional * self.cfg.paper.fee_pct / 100 + self.cfg.paper.network_fee_quote
+
+    # -- orders ----------------------------------------------------------
+    def open(self, intent: TradeIntent) -> Fill:
+        c = intent.candidate
+        size = intent.size_quote
+        ref = intent.ref_price
+        base = Fill(ok=False, side="buy", mint=c.mint, ref_price=ref, notional=size)
+        if ref <= 0:
+            base.error = "no reference price"
+            return base
+        if size > self.cash:
+            base.error = f"insufficient paper cash {self.cash:.2f} < {size:.2f}"
+            return base
+        slip = self._slippage(size, c.liquidity_usd)
+        base.slippage_pct = slip
+        if slip > self.cfg.max_slippage_pct:
+            base.error = f"estimated slippage {slip:.2f}% > cap {self.cfg.max_slippage_pct}%"
+            base.extra["rejected"] = True
+            return base
+        fee = self._fee(size)
+        notional = size - fee
+        fill_price = ref * (1 + slip / 100)
+        qty = notional / fill_price
+        self._set_cash(self.cash - size)
+        pid = self.db.insert_position(self.mode, intent.trade_id or 0, c.mint, c.symbol, c.pair, qty, fill_price,
+                                      size, c.liquidity_usd)
+        return Fill(ok=True, side="buy", mint=c.mint, ref_price=ref, fill_price=fill_price, qty=qty,
+                    notional=notional, fee=fee, slippage_pct=slip, position_id=pid)
+
+    def close(self, position_id: int, reason: str) -> Fill:
+        pos = next((p for p in self.get_positions() if p.id == position_id), None)
+        if pos is None:
+            return Fill(ok=False, side="sell", mint="", error=f"position {position_id} not open")
+        ref = pos.last_price
+        gross_ref = pos.qty * ref
+        slip = self._slippage(gross_ref, pos.liquidity_usd)
+        fill = Fill(ok=False, side="sell", mint=pos.mint, ref_price=ref, qty=pos.qty, slippage_pct=slip,
+                    position_id=pos.id)
+        if slip > self.cfg.max_slippage_pct:
+            # never close "in the dark": refuse, log, and retry next tick
+            fill.error = f"estimated slippage {slip:.2f}% > cap {self.cfg.max_slippage_pct}%"
+            fill.extra["rejected"] = True
+            return fill
+        fill_price = ref * (1 - slip / 100)
+        gross = pos.qty * fill_price
+        fee = self._fee(gross)
+        proceeds = gross - fee
+        pnl = proceeds - pos.cost
+        self._set_cash(self.cash + proceeds)
+        self.db.close_position(pos.id, fill_price, proceeds, pnl, reason)
+        fill.ok = True
+        fill.fill_price = fill_price
+        fill.notional = gross
+        fill.fee = fee
+        fill.extra.update(proceeds=proceeds, pnl=pnl, trade_id=pos.trade_id)
+        return fill

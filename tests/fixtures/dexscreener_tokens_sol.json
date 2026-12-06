@@ -1,0 +1,59 @@
+[
+ {
+  "chainId": "solana",
+  "dexId": "orca",
+  "url": "https://dexscreener.com/solana/czfq3xzzdmsdgduyrnltrhgc47cxcztlg4crryfu44ze",
+  "pairAddress": "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
+  "labels": [
+   "wp"
+  ],
+  "baseToken": {
+   "address": "So11111111111111111111111111111111111111112",
+   "name": "Wrapped SOL",
+   "symbol": "SOL"
+  },
+  "quoteToken": {
+   "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "name": "USD Coin",
+   "symbol": "USDC"
+  },
+  "priceNative": "58.4671",
+  "priceUsd": "58.46",
+  "txns": {
+   "m5": {
+    "buys": 122,
+    "sells": 226
+   },
+   "h1": {
+    "buys": 1050,
+    "sells": 1611
+   },
+   "h6": {
+    "buys": 11163,
+    "sells": 12805
+   },
+   "h24": {
+    "buys": 71356,
+    "sells": 83276
+   }
+  },
+  "volume": {
+   "h24": 146979241.25,
+   "h6": 17179529.88,
+   "h1": 2107871.89,
+   "m5": 463319.11
+  },
+  "priceChange": {
+   "m5": -0.82,
+   "h1": -0.35,
+   "h6": 2.74,
+   "h24": 1.8
+  },
+  "liquidity": {
+   "base": 199551,
+   "quote": 2106384,
+   "usd": 13773588.81
+  },
+  "pairCreatedAt": 1688106058000
+ }
+]

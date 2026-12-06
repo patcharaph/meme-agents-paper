@@ -1,0 +1,99 @@
+"""Jupiter Swap API v2 (Meta-Aggregator): GET /order -> sign -> POST /execute.
+
+Jupiter's /execute broadcasts, sets priority fees (unless priorityFeeLamports is given) and polls for
+confirmation. We still confirm independently via our own RPC before recording a fill.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from typing import Any
+
+from solders.keypair import Keypair
+from solders.message import to_bytes_versioned
+from solders.transaction import VersionedTransaction
+
+from ..http import ApiClient
+
+# /execute codes worth a fresh order + re-sign (transaction did not land / expired / stale quote)
+RETRYABLE_EXECUTE_CODES = {-1, -1000, -1004, -1005, -2000, -2003}
+
+
+@dataclass
+class JupiterOrder:
+    raw: dict[str, Any]
+
+    @property
+    def transaction(self) -> str | None:
+        return self.raw.get("transaction") or None
+
+    @property
+    def request_id(self) -> str:
+        return self.raw.get("requestId", "")
+
+    @property
+    def in_amount(self) -> int:
+        return int(self.raw.get("inAmount") or 0)
+
+    @property
+    def out_amount(self) -> int:
+        return int(self.raw.get("outAmount") or 0)
+
+    @property
+    def price_impact_pct(self) -> float | None:
+        """Percent points (e.g. -0.1 means -0.1%)."""
+        v = self.raw.get("priceImpact")
+        if v is None and self.raw.get("priceImpactPct") is not None:  # deprecated fraction string
+            return float(self.raw["priceImpactPct"]) * 100
+        return float(v) if v is not None else None
+
+    @property
+    def error(self) -> str:
+        return f"{self.raw.get('router', '?')} errorCode={self.raw.get('errorCode')} " \
+               f"{self.raw.get('errorMessage') or self.raw.get('error') or 'no transaction returned'}"
+
+
+class JupiterClient:
+    """The optional x-api-key header is set on the ApiClient by the wiring code (keyless works at 0.5 RPS)."""
+
+    def __init__(self, client: ApiClient):
+        self.client = client
+
+    def order(self, input_mint: str, output_mint: str, amount: int, taker: str, slippage_bps: int,
+              priority_fee_lamports: int | None = None) -> JupiterOrder:
+        params: dict[str, Any] = {
+            "inputMint": input_mint, "outputMint": output_mint, "amount": str(amount), "taker": taker,
+            "slippageBps": slippage_bps,
+        }
+        if priority_fee_lamports is not None:
+            params["priorityFeeLamports"] = priority_fee_lamports
+        return JupiterOrder(self.client.get_json("/order", params=params, use_cache=False))
+
+    def execute(self, signed_tx_b64: str, request_id: str) -> dict[str, Any]:
+        return self.client.post_json("/execute", {"signedTransaction": signed_tx_b64, "requestId": request_id})
+
+
+def sign_transaction(tx_b64: str, keypair: Keypair) -> str:
+    """Add our signature in our signer slot, keeping any other slots (JupiterZ RFQ needs a partial sign)."""
+    tx = VersionedTransaction.from_bytes(base64.b64decode(tx_b64))
+    msg = tx.message
+    keys = list(msg.account_keys)
+    me = keypair.pubkey()
+    n_signers = msg.header.num_required_signatures
+    if me not in keys[:n_signers]:
+        raise ValueError("wallet is not a required signer of this transaction")
+    idx = keys.index(me)
+    sigs = list(tx.signatures)
+    sigs[idx] = keypair.sign_message(to_bytes_versioned(msg))
+    return base64.b64encode(bytes(VersionedTransaction.populate(msg, sigs))).decode()
+
+
+def load_keypair(secret: str) -> Keypair:
+    """Accepts a base58 secret key (wallet export) or a JSON byte array (solana-keygen file contents)."""
+    s = secret.strip()
+    if s.startswith("["):
+        import json
+
+        return Keypair.from_bytes(bytes(json.loads(s)))
+    return Keypair.from_base58_string(s)

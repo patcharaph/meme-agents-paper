@@ -1,0 +1,124 @@
+{
+ "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+ "tokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+ "creator": "9AhKqLR67hwapvG8SA2JFXaCshXc9nALJjpKaHZrsbkw",
+ "topHolders": [
+  {
+   "address": "2vPvEovB1gw8bAUqasThEv6YMAdJ77AU3RxiUNqknEiw",
+   "amount": 914709517327373143,
+   "decimals": 5,
+   "pct": 10.395104026185518,
+   "uiAmount": 9147095173273.732,
+   "uiAmountString": "9147095173273.73143",
+   "owner": "51yZyDSnec4xnUv7XLRVYcDyV4x3wUtzrDcRaYbmQU5j",
+   "insider": false
+  },
+  {
+   "address": "5hpfC9VBxVcoW9opCnM2PqR6YWRLBzrBpabJTZnwwNiw",
+   "amount": 834694675459207006,
+   "decimals": 5,
+   "pct": 9.485785177849229,
+   "uiAmount": 8346946754592.07,
+   "uiAmountString": "8346946754592.07006",
+   "owner": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+   "insider": false
+  },
+  {
+   "address": "3Rfm6uh8YCseDSCBwtAtUudCHDM99g6WPPcr8LXhxDnS",
+   "amount": 531078302215861445,
+   "decimals": 5,
+   "pct": 6.0353741739936995,
+   "uiAmount": 5310783022158.614,
+   "uiAmountString": "5310783022158.61445",
+   "owner": "5LnceirzvTMr1Knv2gnw71iM96q35PEGeRZ7iRiXYzA7",
+   "insider": false
+  },
+  {
+   "address": "EHQPpncJDsLdpskV7EfrR6pCZRkCqJJNcvgPRsBQzq8E",
+   "amount": 266625975697093028,
+   "decimals": 5,
+   "pct": 3.030038171629235,
+   "uiAmount": 2666259756970.93,
+   "uiAmountString": "2666259756970.93028",
+   "owner": "3B7XAQrLoEMDEGvX8569F9GRb9PcXXocJmj5wvhhei9z",
+   "insider": false
+  },
+  {
+   "address": "6jFRDDFQDCasLcWVMtixuu1eQCDnMhCttXktVeL7cEYM",
+   "amount": 259857180326833472,
+   "decimals": 5,
+   "pct": 2.953115027534924,
+   "uiAmount": 2598571803268.335,
+   "uiAmountString": "2598571803268.33472",
+   "owner": "8Mm46CsqxiyAputDUp2cXHg41HE3BfynTeMBDwzrMZQH",
+   "insider": false
+  },
+  {
+   "address": "EkJbghrin4HbD2Bx8sGQ4LWyY8DDksTnxJDsq2Tj8Hqb",
+   "amount": 220533357488881997,
+   "decimals": 5,
+   "pct": 2.5062242700164417,
+   "uiAmount": 2205333574888.82,
+   "uiAmountString": "2205333574888.81997",
+   "owner": "DDrxSAP14UxBJ9Xz2EaqM9WSTuavX6SuBNtsDpiVhGr6",
+   "insider": false
+  },
+  {
+   "address": "3G5o7G4EZFV6ayPHMMkigGRP51SgANqEUmCgu97X42x4",
+   "amount": 178175700060494809,
+   "decimals": 5,
+   "pct": 2.0248558717077274,
+   "uiAmount": 1781757000604.9482,
+   "uiAmountString": "1781757000604.94809",
+   "owner": "AVPKzX2QZ8E23SWR728yhMTnnqr9UjAZdgemfaE3qHg5",
+   "insider": false
+  },
+  {
+   "address": "CDV3tvd7XwNez9crbEmJpPjdNXceM1Ro5iHqTiaUKt2w",
+   "amount": 157539840882013976,
+   "decimals": 5,
+   "pct": 1.7903421831907531,
+   "uiAmount": 1575398408820.14,
+   "uiAmountString": "1575398408820.13976",
+   "owner": "2Ejnns2Fd5gsZdFJbnkZmQEwbrgoiMc2ikKcS2z2Ps3e",
+   "insider": false
+  },
+  {
+   "address": "Ds3YuzGS7RVMJ85ddaGk6H1BZJZFAxAMxgcYe3JwPGHe",
+   "amount": 115909793903106544,
+   "decimals": 5,
+   "pct": 1.3172426245186717,
+   "uiAmount": 1159097939031.0654,
+   "uiAmountString": "1159097939031.06544",
+   "owner": "Am8MAEorCMAKxphqjAz3Ff59NEwPm4W2eS3DQLi2B4hg",
+   "insider": false
+  },
+  {
+   "address": "3bYqu63xiF13prJMhwoxozTHGeRoLdkhWXyaJEfbsdCs",
+   "amount": 109392241547789321,
+   "decimals": 5,
+   "pct": 1.2431747008267997,
+   "uiAmount": 1093922415477.8933,
+   "uiAmountString": "1093922415477.89321",
+   "owner": "1tjoQzWg21ceMAhyLVs4s2Zc1Pm27mLTcJ9EfEFu7km",
+   "insider": false
+  }
+ ],
+ "freezeAuthority": null,
+ "mintAuthority": null,
+ "risks": [
+  {
+   "name": "Mutable metadata",
+   "value": "",
+   "description": "Token metadata can be changed by the owner",
+   "score": 100,
+   "level": "warn"
+  }
+ ],
+ "score": 101,
+ "score_normalised": 7,
+ "totalMarketLiquidity": 1045670.2151891106,
+ "totalHolders": 2127312,
+ "rugged": false,
+ "knownAccounts": {}
+}

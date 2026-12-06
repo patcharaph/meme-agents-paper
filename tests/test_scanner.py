@@ -1,0 +1,122 @@
+import httpx
+import pytest
+
+from conftest import FakeSource, load_fixture, make_candidate
+from meme_agents.config import ScannerConfig
+from meme_agents.http import ApiClient, SourceError
+from meme_agents.scanner.base import SourceRegistry, default_registry
+from meme_agents.scanner.dexscreener import SOL_MINT, DexScreenerPriceFeed
+from meme_agents.scanner.geckoterminal import GECKO_BASE, GeckoTerminalSource, parse_pools
+from meme_agents.scanner.scanner import Scanner
+
+
+def fixture_transport(routes: dict[str, object]):
+    def handler(request: httpx.Request):
+        for frag, body in routes.items():
+            if frag in request.url.path:
+                return httpx.Response(200, json=body)
+        return httpx.Response(404, json={"error": "nope"})
+    return httpx.MockTransport(handler)
+
+
+def test_geckoterminal_fixture_parses_to_candidates():
+    cands = parse_pools(load_fixture("geckoterminal_new_pools.json"), "solana", "geckoterminal_new")
+    assert len(cands) == 4
+    c = cands[0]
+    assert c.chain == "solana" and c.mint and not c.mint.startswith("solana_")
+    assert c.price_usd > 0 and c.liquidity_usd > 0
+    assert c.pool_created_at is not None and c.pool_created_at.tzinfo is not None
+    assert set(c.volume_usd) >= {"m5", "h1", "h6", "h24"}
+
+
+def test_geckoterminal_source_over_http_with_fixture():
+    client = ApiClient(GECKO_BASE, per_second=1000, transport=fixture_transport(
+        {"new_pools": load_fixture("geckoterminal_new_pools.json"),
+         "trending_pools": load_fixture("geckoterminal_trending_pools.json")}))
+    assert len(GeckoTerminalSource(client, "new_pools").fetch()) == 4
+    assert len(GeckoTerminalSource(client, "trending_pools").fetch()) == 4
+
+
+def test_dexscreener_price_feed_picks_most_liquid_pair():
+    client = ApiClient("https://api.dexscreener.com", per_second=1000,
+                       transport=fixture_transport({"/tokens/v1/": load_fixture("dexscreener_tokens_sol.json")}))
+    feed = DexScreenerPriceFeed(client)
+    q = feed.quotes([SOL_MINT])[SOL_MINT]
+    pairs = load_fixture("dexscreener_tokens_sol.json")
+    assert q.liquidity_usd == max(p["liquidity"]["usd"] for p in pairs if p["baseToken"]["address"] == SOL_MINT)
+    assert feed.sol_usd() > 0
+
+
+def test_registry_accepts_a_new_source_without_touching_the_pipeline():
+    reg = SourceRegistry()
+    fake = FakeSource([make_candidate(mint="M1")], name="my_new_source")
+    reg.register("my_new_source", lambda **deps: fake)
+    sources = reg.build(["my_new_source"])
+    res = Scanner(sources, ScannerConfig(min_age_minutes=0)).scan()
+    assert [c.mint for c in res.candidates] == ["M1"]
+
+
+def test_default_registry_has_free_sources_and_rejects_unknown():
+    reg = default_registry()
+    assert {"geckoterminal_new", "geckoterminal_trending", "dexscreener_search"} <= set(reg.names())
+    with pytest.raises(KeyError):
+        reg.build(["nope"])
+
+
+def test_scanner_filters_by_config_and_flags_signals():
+    cfg = ScannerConfig(min_age_minutes=5, max_age_minutes=120, min_liquidity_usd=20_000, min_volume_h1_usd=10_000,
+                        min_txns_h1=50, volume_spike_ratio=2.0)
+    good_new = make_candidate(mint="new", age_min=30)
+    old_spike = make_candidate(mint="spike", age_min=5000, vol_h1=50_000, vol_h6=60_000)  # ratio 5
+    old_flat = make_candidate(mint="flat", age_min=5000, vol_h1=10_000, vol_h6=60_000)  # ratio 1
+    thin = make_candidate(mint="thin", liquidity=1_000)
+    too_young = make_candidate(mint="young", age_min=1)
+    other_chain = make_candidate(mint="eth", chain="ethereum")
+    res = Scanner([FakeSource([good_new, old_spike, old_flat, thin, too_young, other_chain])], cfg).scan()
+    assert {c.mint for c in res.candidates} == {"new", "spike"}
+    why = {c.mint: w for c, w in res.filtered}
+    assert "neither new nor volume spike" in why["flat"]
+    assert "liquidity" in why["thin"]
+    assert "age" in why["young"]
+    assert "risk checker" in why["eth"]
+    assert any(s.startswith("volume_spike") for s in next(c for c in res.candidates if c.mint == "spike").signals)
+
+
+def test_scanner_skips_failed_source_and_keeps_going():
+    res = Scanner([FakeSource(error="HTTP 429"), FakeSource([make_candidate(mint="ok")], name="b")],
+                  ScannerConfig(min_age_minutes=0)).scan()
+    assert res.source_errors == {"fake": "HTTP 429"}
+    assert [c.mint for c in res.candidates] == ["ok"]
+
+
+def test_scanner_cooldown_and_held():
+    c = make_candidate(mint="X")
+    from meme_agents.models import utcnow
+    s = Scanner([FakeSource([c])], ScannerConfig(min_age_minutes=0), last_seen=lambda m: utcnow())
+    assert s.scan().candidates == []
+    s = Scanner([FakeSource([c])], ScannerConfig(min_age_minutes=0), is_held=lambda m: True)
+    assert s.scan().candidates == []
+
+
+def test_api_client_retries_429_then_succeeds_and_caches():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"retry-after": "0"})
+        return httpx.Response(200, json={"ok": True})
+
+    slept = []
+    c = ApiClient("https://x", per_second=1000, cache_ttl_s=60, transport=httpx.MockTransport(handler),
+                  sleep=slept.append)
+    assert c.get_json("/a") == {"ok": True}
+    assert c.get_json("/a") == {"ok": True}  # cached
+    assert calls["n"] == 2
+
+
+def test_api_client_gives_up_with_source_error():
+    c = ApiClient("https://x", per_second=1000, transport=httpx.MockTransport(lambda r: httpx.Response(503)),
+                  max_retries=2, sleep=lambda s: None)
+    with pytest.raises(SourceError):
+        c.get_json("/a")

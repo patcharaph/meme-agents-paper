@@ -1,0 +1,90 @@
+# Risk rules and pipeline knobs. Committed; contains NO secrets (secrets live in .env on the VPS).
+# Every value here is read at start-up; changing rules never requires touching pipeline code. See SPEC.md.
+
+mode: paper                 # paper (default) | live. MODE env overrides. Live also needs LIVE_CONFIRM=yes in .env.
+
+# --- paper portfolio (DEMO numbers) ---
+quote_currency: USD
+starting_equity: 1000       # demo equity, not real money
+
+# --- sizing ---
+max_position_pct: 5         # paper: % of equity per trade
+min_position_quote: 5
+max_open_positions: 3       # MAX_OPEN_POSITIONS (env overrides)
+cash_buffer_pct: 10         # always keep this % of equity uninvested
+
+# --- exits ---
+stop_loss_pct: 15
+take_profit_pct: 50
+trailing_stop_pct: 12       # 0 or null disables
+trailing_activate_pct: 15   # trailing arms once price is +15% over entry
+max_hold_minutes: 240       # time exit ("timeout"); null disables
+max_slippage_pct: 2         # paper fills AND live quotes above this are refused
+
+# --- kill switch ---
+daily_loss_kill_switch_pct: 20     # Asia/Bangkok day; stays tripped until `python -m meme_agents reset-kill-switch`
+kill_switch_close_positions: true  # also exit open positions when it trips
+
+# --- loop timing ---
+scan_interval_s: 60
+mark_interval_s: 20
+
+# --- paper fill model ---
+# fee = notional * fee_pct/100 + network_fee_quote
+# slippage_pct = base_slippage_pct + impact_multiplier * size / (liquidity_usd / 2) * 100
+paper:
+  fee_pct: 0.25
+  network_fee_quote: 0.01
+  base_slippage_pct: 0.3
+  impact_multiplier: 1.0
+
+scanner:
+  sources: [geckoterminal_new, geckoterminal_trending]   # add e.g. dexscreener_search
+  dexscreener_queries: []
+  chain: solana
+  min_age_minutes: 10
+  max_age_minutes: 1440
+  min_liquidity_usd: 20000
+  min_volume_h1_usd: 10000
+  min_txns_h1: 50
+  volume_spike_ratio: 2.0      # h1 volume / average hour of last 6h
+  require_new_or_spike: true
+  candidate_cooldown_minutes: 120
+  max_candidates_per_scan: 10
+
+rugcheck:
+  max_score_normalised: 30     # 0..100, higher = riskier
+  reject_mint_authority: true
+  reject_freeze_authority: true
+  reject_rugged: true
+  reject_danger_risks: true
+  min_liquidity_usd: 20000
+  max_single_holder_pct: 15    # AMM pools / lockers excluded
+  max_top10_holders_pct: 40
+  min_lp_locked_pct: 0         # 0 disables
+
+# --- live mode (Solana via Jupiter). Enforced by src/meme_agents/safety.py ---
+live:
+  max_wallet_thb: 1000         # MAX_WALLET_THB; code hard ceiling is 1000
+  max_wallet_sol: null         # optional extra cap in SOL
+  thb_per_usd: 35.0            # manual FX rate (update by hand); cap_sol = max_wallet_thb / (thb_per_usd * SOL_USD)
+  max_position_pct: 15         # per-trade cap in live mode, must be in (0, 20]
+  auto_topup_enabled: false    # must stay false
+  sol_fee_reserve: 0.02        # SOL never sized into trades (fees, rent)
+  jupiter_base_url: https://api.jup.ag/swap/v2
+  priority_fee_lamports: null  # null = Jupiter sets it automatically
+  max_attempts: 3
+  confirm_timeout_s: 60
+  confirm_poll_s: 2
+
+rate_limits:
+  geckoterminal_per_min: 10    # docs say 10/min, support article says 30/min: be conservative
+  dexscreener_per_min: 250     # documented ~300/min for pair/token endpoints
+  rugcheck_per_sec: 1          # docs say 1/s keyless, pricing page says 3/s
+  jupiter_per_sec: 0.5         # keyless tier
+  cache_ttl_s: 30
+
+alerts:
+  channels: [log, webhook, line, email]   # endpoints/tokens come from .env
+  crash_loop_starts: 3
+  crash_loop_window_minutes: 10

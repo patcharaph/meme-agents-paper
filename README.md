@@ -1,2 +1,188 @@
-# meme-agents-paper
-Multi-agent memecoin paper-trading bot (Python/FastAPI) — portfolio project
+# meme-agents
+
+A **multi-agent memecoin trading bot** for Solana, built as a portfolio demo. Rule-based agents (Scanner → Rug
+Check → Sizer → Executor → Logger) run behind one `Executor` interface. That interface has an honest paper-trading
+simulator and a small-budget live executor (Jupiter). The spec lives in **[SPEC.md](SPEC.md)**.
+
+> **Disclaimer.** This is a learning and portfolio demo, **not investment advice**. Memecoin trading is extremely
+> risky: scams, rug pulls and **total loss of the money you put in**. Paper results do **not** predict live
+> results. Real slippage, liquidity, latency, RPC failures and front-running are only partly modelled. Tools like
+> RugCheck reduce some risk but miss plenty. Live mode is only for money you can afford to lose, under a small
+> budget (~1,000 THB). You carry all the risk.
+
+## Why
+
+The idea comes from viral "agent terminal" screenshots that show Scanner / Rug Check / Sizer / Executor / Logger
+agents next to a dashboard of wins and equity. **Those screenshots' results are not this repo's results, and
+numbers like that are not credible.** This project shows the *architecture* and how to report simulated results
+honestly: every rejected candidate, every loss, the drawdown and the win rate, all traceable to the trade log.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph sources [Pluggable scanners]
+    GT[GeckoTerminal]
+    DS[DexScreener]
+    More[Future sources]
+  end
+  subgraph agents [Rule-based agents]
+    Sc[Scanner]
+    Rug[Rug Check]
+    Sz[Sizer]
+    Ex[Executor interface]
+    Lg[Logger]
+  end
+  GT --> Sc
+  DS --> Sc
+  More --> Sc
+  Sc --> Rug --> Sz --> Ex
+  Ex --> Paper[PaperExecutor]
+  Ex --> Live[LiveExecutor - Jupiter / Solana]
+  Paper --> Lg
+  Live --> Lg
+  Lg --> Dash[Dashboard]
+  Lg --> Sum[reports/daily-summary.json]
+  Sum -->|deploy key, this repo only| Gh[GitHub]
+  Gh --> Team[Team bots read-only, no VPS access]
+  Lg --> Alert[Alerts on stop, crash-loop, kill switch, live fill/exit]
+```
+
+| Path | What |
+| --- | --- |
+| `src/meme_agents/scanner/` | `ScannerSource` protocol, registry, GeckoTerminal + DexScreener adapters, Scanner agent |
+| `src/meme_agents/agents/` | Rug Check and Sizer agents |
+| `src/meme_agents/executors/` | `Executor` interface, `PaperExecutor`, `LiveExecutor`, Jupiter + RPC clients |
+| `src/meme_agents/orchestrator.py` | Fixed-order pipeline: scan/open and mark/exit loops |
+| `src/meme_agents/risk.py` | SL / TP / trailing stop / timeout, daily kill switch |
+| `src/meme_agents/safety.py` | Live start gate (`LIVE_CONFIRM`, caps, wallet balance check) |
+| `src/meme_agents/trade_logger.py`, `db.py` | Logger agent and SQLite storage |
+| `src/meme_agents/reasons.py` | `ReasonWriter`: mock by default, optional OpenRouter paraphrase |
+| `src/meme_agents/reports.py`, `alerts.py` | `daily-summary.json`, alert channels |
+| `src/meme_agents/app.py`, `web/` | FastAPI `/health`, `/api/state`, dashboard |
+| `config.yaml` | All risk rules and knobs (committed, no secrets) |
+
+## Run locally
+
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/) (`uv.lock` pins every dependency).
+
+```bash
+uv sync                                  # install from the lock file
+uv run pytest                            # 87 tests, no network, no API keys needed
+uv run python -m meme_agents serve       # MODE=paper by default; creates data/meme_agents.db on first run
+# open http://127.0.0.1:8000  (dashboard)   http://127.0.0.1:8000/health
+```
+
+Paper mode needs no wallet and no keys. The SQLite database is created automatically. Other commands:
+
+```bash
+uv run python -m meme_agents write-summary       # write reports/daily-summary.json now
+uv run python -m meme_agents reset-kill-switch   # owner only: re-arm after a kill switch
+uv run python -m meme_agents check-live          # run the live start gate without trading
+```
+
+## Run on the VPS (Docker Compose)
+
+Pae rents and controls the VPS. 1 vCPU and 1 GB RAM are enough; pick any provider. Team bots get no SSH or
+shell access to it.
+
+1. **Create the machine** (Ubuntu LTS or similar). Set the host timezone: `sudo timedatectl set-timezone Asia/Bangkok`.
+2. **Install Docker** and the compose plugin (see docs.docker.com/engine/install).
+3. **Copy the code:** `git clone git@github.com:patcharaph/meme-agents-paper.git /opt/meme-agents && cd /opt/meme-agents`
+4. **Create `.env` on the machine only:** `cp .env.example .env && chmod 600 .env`, then fill in values. For paper,
+   `MODE=paper` and the alert channels are enough. Never commit it, never paste it in chat.
+5. **Data folders:** `mkdir -p data reports && sudo chown 10001 data reports` (the container runs as uid 10001).
+6. **Start:** `docker compose up -d --build`
+7. **Check health:** `docker compose ps` (should show `healthy`), `curl -s 127.0.0.1:8000/health`
+8. **Logs:** `docker compose logs -f --tail=200 bot` (rotated at 10 MB × 5 files)
+9. **Dashboard** (bound to localhost): from your laptop, `ssh -L 8000:127.0.0.1:8000 user@vps`, then open
+   http://127.0.0.1:8000.
+10. **Cron** (`crontab -e` on the host):
+    ```
+    55 23 * * * /opt/meme-agents/scripts/push_daily_summary.sh >> /var/log/meme-agents-push.log 2>&1
+    */5 * * * * /opt/meme-agents/scripts/watchdog.sh        >> /var/log/meme-agents-watchdog.log 2>&1
+    ```
+
+### Deploy key: separate from the wallet key
+
+The VPS pushes `reports/daily-summary.json` with an SSH **deploy key that can write to this repo only**:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/meme_agents_deploy -N "" -C "meme-agents VPS deploy key"
+cat ~/.ssh/meme_agents_deploy.pub
+# GitHub → this repo → Settings → Deploy keys → Add deploy key → paste → tick "Allow write access"
+```
+
+- It is a repo-scoped deploy key, not an account or organisation key.
+- It lives in `~/.ssh/` on the host. The **wallet key** lives only in `.env` (`WALLET_PRIVATE_KEY`). Never reuse
+  one for the other. The deploy key never signs transactions.
+- `scripts/push_daily_summary.sh` refreshes the file, refuses to push anything secret-shaped, commits only
+  `reports/`, and pushes.
+
+### Turning on live mode safely
+
+1. Run paper on the VPS for **1–2 days** first (dry run). If it cannot start, the kill switch misbehaves, or the
+   logs look wrong, fix that before going live.
+2. Create a **brand-new wallet** used for nothing else. Fund it by hand with about 1,000 THB of SOL. Never connect
+   it to a bank account or main wallet, and never automate top-ups.
+3. In `.env` on the VPS: `MODE=live`, `LIVE_CONFIRM=yes`, `WALLET_PRIVATE_KEY=…`, `SOLANA_RPC_URL=…` (a paid
+   RPC such as Helius or QuickNode is recommended; prices vary, any provider works), optionally `JUPITER_API_KEY`.
+4. Check `config.yaml → live:` (`max_wallet_thb`, `thb_per_usd`, `max_position_pct` 10–20).
+5. `docker compose run --rm bot python -m meme_agents check-live`, then `docker compose up -d`.
+6. If the gate fails, the process exits with code 2 and lists every problem. Docker keeps retrying with backoff
+   until you fix `.env` or set `MODE=paper`.
+
+Every live fill, exit and failure sends an alert. To stop live trading, set `MODE=paper` (or remove
+`LIVE_CONFIRM`) and run `docker compose up -d`.
+
+## Data sources
+
+Checked on 6 Dec 2026. Free tiers only; no paid key is required.
+
+| Source | Used for | Limits (as documented) |
+| --- | --- | --- |
+| [GeckoTerminal API](https://api.geckoterminal.com/docs/index.html) | `new_pools`, `trending_pools` discovery | API docs say ~10 req/min, [CoinGecko support](https://support.coingecko.com/articles/6867086195-does-geckoterminal-have-an-api) says 30/min. **Conflicting**, so the client uses 10/min. Data cached ~1 min, API in beta. |
+| [DexScreener API](https://docs.dexscreener.com/api/reference) | Prices/liquidity/volume of known tokens, optional search scanner | ~300/min for pair/token endpoints, ~60/min for profiles/boosts. No public "new pairs" feed. |
+| [RugCheck API](https://api.rugcheck.xyz/swagger/index.html) | Per-token risk report (Solana) | [FluxRPC docs](https://fluxrpc.com/docs/rugcheck/getting-started) say 1 req/s keyless, [pricing page](https://rugcheck.xyz/api) says 3/s. **Conflicting**, so the client uses 1/s. Free reports are cached; `refresh`/bulk are paid. |
+| [Jupiter Swap API v2](https://developers.jup.ag/docs/swap) | Live swaps (`/order` → sign → `/execute`) | Keyless 0.5 req/s; free key 1 req/s; `/execute` has its own bucket. |
+
+The client retries with backoff on 429/5xx (honouring `Retry-After` / `x-ratelimit-reset`) and caches GETs for
+30 s. If a source is down, the round is logged and skipped: no data means no trade.
+
+## Design decisions
+
+- **Why one `Executor` interface?** Paper and live share every agent, rule and log line, so paper results test the
+  same code path that trades live. Swapping executors is one env var plus the safety gate.
+- **Why rule-based agents?** They are testable, cheap (near zero), and explainable. An LLM picking trades would be
+  non-reproducible and easy to fool. The LLM only rephrases logged facts.
+- **Why a fee/slippage model?** Paper fills at the mid price flatter every strategy. Thin memecoin pools move a lot
+  on small orders, so the model charges for size relative to liquidity and refuses fills above a slippage cap.
+- **Why a kill switch, even in paper?** Same code in both modes, and it is tested before real money depends on it.
+  It persists across restarts so a crash-loop cannot re-arm trading.
+
+## Results
+
+Every number here must match the trade log in SQLite and `reports/daily-summary.json`, losses included.
+
+[TODO: results after dry run and live]
+
+<!-- Template once runs finish:
+| Run | Dates | Start → end equity | PnL | Trades | Win rate | Max drawdown | Common errors | Lessons |
+-->
+
+## Secret hygiene
+
+- `.env` is gitignored; `.env.example` holds names only. `tests/test_repo_hygiene.py` fails if `.env` is
+  committable, if `.env.example` has values, or if key-shaped strings (private key blocks, 64-byte keypair arrays,
+  base58 secret keys, `sk-…` keys, GitHub tokens, webhook URLs) appear in committable files.
+- Also scan with [gitleaks](https://github.com/gitleaks/gitleaks) before pushing:
+  `gitleaks detect --source . --redact` (history) and `gitleaks protect --staged` (pre-commit).
+- `daily-summary.json` has a key whitelist; writing any other key raises.
+
+## สรุปภาษาไทย
+
+เดโมบอทเทรดเหรียญ meme แบบหลายเอเจนต์บน Solana: Scanner → Rug Check → Sizer → Executor → Logger. ทุกเอเจนต์ทำงานตามกฎ ส่วน LLM ใช้แค่เขียนเหตุผล.
+ค่าเริ่มต้นเป็น `MODE=paper` (fill จำลองที่คิดค่าธรรมเนียมและ slippage มีเพดาน slippage 2% และมี SL / TP / trailing stop).
+โหมด live สวอปผ่าน Jupiter สตาร์ทได้เฉพาะเมื่อตั้ง `LIVE_CONFIRM=yes` และผ่านเกณฑ์ทั้งหมด: วอลเล็ตไม่เกิน 1,000 บาท, เพดานต่อไม้ไม่เกิน 20%, มี `MAX_OPEN_POSITIONS`, kill switch −20% และไม่มีการเติมเงินอัตโนมัติ.
+คีย์วอลเล็ตอยู่ที่ `.env` บน VPS เท่านั้น. Deploy key ใช้ push `reports/daily-summary.json` และเป็นคนละอันกับคีย์วอลเล็ต.
+บอทในทีมอ่านไฟล์นี้จาก GitHub ได้อย่างเดียว. ผลจริงจะใส่หลัง dry run และ live โดยไม่แต่งตัวเลข. เหรียญ meme เสี่ยงขาดทุนทั้งจำนวน

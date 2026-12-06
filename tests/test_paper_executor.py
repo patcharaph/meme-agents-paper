@@ -57,12 +57,22 @@ def test_close_round_trip_pnl_includes_costs(db, cfg):
     assert ex.cash == pytest.approx(cfg.starting_equity + out.extra["pnl"])
 
 
-def test_close_refused_when_exit_slippage_over_cap(db, cfg):
+def test_exit_uses_wider_exit_cap_but_is_still_bounded(db, cfg):
+    assert cfg.max_slippage_pct == 2 and cfg.max_exit_slippage_pct == 15
     ex = PaperExecutor(db, cfg)
     f = ex.open(intent(make_candidate(price=1.0), 50))
-    ex.mark_to_market({"MintAAA": Quote(mint="MintAAA", price_usd=1.0, liquidity_usd=1_000)})  # pool drained
+    # ~10% exit slippage: an entry would be refused, a stop-loss exit must still go through
+    ex.mark_to_market({"MintAAA": Quote(mint="MintAAA", price_usd=1.0, liquidity_usd=1_000)})
     out = ex.close(f.position_id, "sl")
-    assert not out.ok and out.extra.get("rejected")
+    assert out.ok and 2 < out.slippage_pct < 15
+
+
+def test_close_refused_when_exit_slippage_over_exit_cap(db, cfg):
+    ex = PaperExecutor(db, cfg)
+    f = ex.open(intent(make_candidate(price=1.0), 50))
+    ex.mark_to_market({"MintAAA": Quote(mint="MintAAA", price_usd=1.0, liquidity_usd=500)})  # pool drained
+    out = ex.close(f.position_id, "sl")
+    assert not out.ok and out.extra.get("rejected") and "exit cap" in out.error
     assert len(ex.get_positions()) == 1
 
 

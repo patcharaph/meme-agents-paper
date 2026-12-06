@@ -49,6 +49,35 @@ class JupiterOrder:
         return float(v) if v is not None else None
 
     @property
+    def last_valid_block_height(self) -> int | None:
+        v = self.raw.get("lastValidBlockHeight")
+        try:
+            return int(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def fee_lamports(self) -> int:
+        """Network costs the taker pays: signature + priority/tips + rent (e.g. a new token account)."""
+        r = self.raw
+        total = int(r.get("prioritizationFeeLamports") or 0) + int(r.get("rentFeeLamports") or 0)
+        if r.get("signatureFeePayer") in (None, r.get("taker")):
+            total += int(r.get("signatureFeeLamports") or 0)
+        return total
+
+    def validation_problems(self, amount: int) -> list[str]:
+        p = []
+        if not self.transaction:
+            p.append(f"no transaction: {self.error}")
+        if not self.request_id:
+            p.append("empty requestId")
+        if self.in_amount != amount:
+            p.append(f"inAmount {self.in_amount} != requested {amount}")
+        if self.out_amount <= 0:
+            p.append("outAmount is not positive")
+        return p
+
+    @property
     def error(self) -> str:
         return f"{self.raw.get('router', '?')} errorCode={self.raw.get('errorCode')} " \
                f"{self.raw.get('errorMessage') or self.raw.get('error') or 'no transaction returned'}"
@@ -87,6 +116,11 @@ def sign_transaction(tx_b64: str, keypair: Keypair) -> str:
     sigs = list(tx.signatures)
     sigs[idx] = keypair.sign_message(to_bytes_versioned(msg))
     return base64.b64encode(bytes(VersionedTransaction.populate(msg, sigs))).decode()
+
+
+def transaction_signature(signed_tx_b64: str) -> str:
+    """The transaction id (first signature) of a signed transaction, known before it is sent."""
+    return str(VersionedTransaction.from_bytes(base64.b64decode(signed_tx_b64)).signatures[0])
 
 
 def load_keypair(secret: str) -> Keypair:

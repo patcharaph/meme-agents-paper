@@ -8,9 +8,28 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .http import redact
+
 from .db import Database
 from .models import Candidate, Fill, TradeState
 from .reasons import ReasonWriter
+
+
+ERROR_CODES = (  # (substring, short code) - first match wins; codes are what daily-summary.json publishes
+    ("kill switch", "kill_switch"),
+    ("total loss", "kill_switch"),
+    ("rugcheck unavailable", "rugcheck_unavailable"),
+    ("price feed", "price_feed_unavailable"),
+    ("source", "scanner_source_unavailable"),
+    ("rpc", "rpc_error"),
+    ("signature", "tx_unconfirmed"),
+    ("round failed", "pipeline_exception"),
+)
+
+
+def classify_error(message: str) -> str:
+    m = message.lower()
+    return next((code for frag, code in ERROR_CODES if frag in m), "other")
 
 
 class TradeLogger:
@@ -30,9 +49,13 @@ class TradeLogger:
     def info(self, agent: str, kind: str, message: str, data: dict | None = None) -> None:
         self.db.add_event(agent, kind, message, data=data)
 
-    def error(self, agent: str, message: str, data: dict | None = None) -> None:
+    def error(self, agent: str, message: str, data: dict | None = None, code: str | None = None) -> None:
+        message = redact(message)
         self.db.add_event(agent, "error", message, data=data)
-        self.db.set("last_error", {"agent": agent, "message": message})
+        self.db.set("last_error", {"agent": agent, "message": message, "code": code or classify_error(message)})
+
+    def reconciled(self, trade_id: int, symbol: str, kind: str, message: str, data: dict) -> None:
+        self.db.add_event("executor", kind, redact(message), trade_id=trade_id, data=data)
 
     # -- pipeline stages -------------------------------------------------
     def candidate(self, c: Candidate) -> int:
@@ -52,9 +75,10 @@ class TradeLogger:
                                  reason_text=text)
 
     def failed(self, trade_id: int, agent: str, c: Candidate, error: str) -> None:
+        error = redact(error)
         self.db.add_event(agent, "failed", f"{c.symbol}: {error}", trade_id=trade_id, mint=c.mint)
         self.db.update_trade(trade_id, state=TradeState.FAILED, reject_reason=error)
-        self.db.set("last_error", {"agent": agent, "message": error})
+        self.db.set("last_error", {"agent": agent, "message": error, "code": classify_error(error)})
 
     def size_result(self, trade_id: int, c: Candidate, ok: bool, size: float, reason: str) -> None:
         if ok:

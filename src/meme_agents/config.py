@@ -10,14 +10,19 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 TIMEZONE = "Asia/Bangkok"
 TZ = ZoneInfo(TIMEZONE)
 
 
-class ScannerConfig(BaseModel):
+class _Strict(BaseModel):
+    # a misspelled safety key in config.yaml must fail loudly, not silently fall back to a default
+    model_config = ConfigDict(extra="forbid")
+
+
+class ScannerConfig(_Strict):
     sources: list[str] = ["geckoterminal_new", "geckoterminal_trending"]
     chain: str = "solana"
     min_age_minutes: float = 10
@@ -34,7 +39,7 @@ class ScannerConfig(BaseModel):
     dexscreener_queries: list[str] = []
 
 
-class RugCheckConfig(BaseModel):
+class RugCheckConfig(_Strict):
     max_score_normalised: float = 30  # RugCheck: 0..100, higher = riskier
     reject_mint_authority: bool = True
     reject_freeze_authority: bool = True
@@ -46,7 +51,7 @@ class RugCheckConfig(BaseModel):
     min_lp_locked_pct: float = 0  # 0 disables
 
 
-class PaperFillConfig(BaseModel):
+class PaperFillConfig(_Strict):
     """Paper fill model. slippage_pct = base_slippage_pct + impact_multiplier * size / (liquidity/2) * 100."""
 
     fee_pct: float = 0.25  # DEX/aggregator fee per side, % of notional
@@ -55,23 +60,27 @@ class PaperFillConfig(BaseModel):
     impact_multiplier: float = 1.0
 
 
-class LiveConfig(BaseModel):
+class LiveConfig(_Strict):
     """Live-mode knobs. Safety-critical values are validated by safety.check_live_startup()."""
 
     max_wallet_thb: float | None = None
     max_wallet_sol: float | None = None
     thb_per_usd: float | None = None  # manual FX rate used for MAX_WALLET_THB -> SOL; documented in SPEC
     max_position_pct: float | None = None  # per-trade cap in live mode; must be in (0, 20]
+    min_lp_locked_pct: float = 80  # live-only Rug Check floor; unknown LP lock -> reject
     auto_topup_enabled: bool = False  # must stay false; there is no top-up code at all
     sol_fee_reserve: float = 0.02  # SOL kept back for fees/rent, never sized into trades
     jupiter_base_url: str = "https://api.jup.ag/swap/v2"
     priority_fee_lamports: int | None = None  # None = let Jupiter pick (documented default)
-    max_attempts: int = 3  # re-quote + re-sign + execute attempts
+    max_attempts: int = 3  # re-quote + re-sign + execute attempts (only after the previous tx provably expired)
+    simulate_before_send: bool = True  # simulateTransaction on our RPC before /execute
+    blockhash_expiry_s: float = 90  # fallback when the order has no lastValidBlockHeight
+    max_wallet_overshoot_pct: float = 10  # refuse new buys if wallet > cap * (1 + this/100)
     confirm_timeout_s: float = 60
     confirm_poll_s: float = 2
 
 
-class RateLimits(BaseModel):
+class RateLimits(_Strict):
     geckoterminal_per_min: float = 10  # docs disagree (10 vs 30); be conservative
     dexscreener_per_min: float = 250  # pair/token endpoints ~300/min
     rugcheck_per_sec: float = 1  # docs disagree (1 vs 3); be conservative
@@ -79,13 +88,13 @@ class RateLimits(BaseModel):
     cache_ttl_s: float = 30
 
 
-class AlertsConfig(BaseModel):
+class AlertsConfig(_Strict):
     channels: list[Literal["log", "webhook", "line", "email"]] = ["log", "webhook", "line", "email"]
     crash_loop_starts: int = 3
     crash_loop_window_minutes: float = 10
 
 
-class RiskConfig(BaseModel):
+class RiskConfig(_Strict):
     mode: Literal["paper", "live"] = "paper"
     quote_currency: str = "USD"
     starting_equity: float = 1000.0  # DEMO number for paper mode
@@ -98,8 +107,12 @@ class RiskConfig(BaseModel):
     trailing_stop_pct: float | None = 12  # 0/None disables
     trailing_activate_pct: float = 15  # trailing arms once price is this % above entry
     max_hold_minutes: float | None = 240  # time exit ("timeout"); None disables
-    max_slippage_pct: float = 2
+    max_slippage_pct: float = 2  # entries (and the paper/live quote cap for opens)
+    max_exit_slippage_pct: float = 15  # exits: a stop loss that cannot fill is worse than a bad fill
+    exit_alert_interval_minutes: float = 10  # dedupe exit-failure alerts per position
+    exit_critical_failures: int = 5  # consecutive failed exits -> critical alert
     daily_loss_kill_switch_pct: float | None = 20
+    total_loss_kill_switch_pct: float | None = 50  # cumulative loss from starting equity; None disables
     kill_switch_close_positions: bool = True
     scan_interval_s: float = 60
     mark_interval_s: float = 20
@@ -115,10 +128,20 @@ def effective_max_position_pct(cfg: "RiskConfig") -> float | None:
     return cfg.live.max_position_pct if cfg.mode == "live" else cfg.max_position_pct
 
 
+def effective_rugcheck(cfg: "RiskConfig") -> RugCheckConfig:
+    """Live mode never trades a token whose LP lock is unknown or below live.min_lp_locked_pct."""
+    if cfg.mode != "live":
+        return cfg.rugcheck
+    return cfg.rugcheck.model_copy(update={
+        "min_lp_locked_pct": max(cfg.rugcheck.min_lp_locked_pct, cfg.live.min_lp_locked_pct)})
+
+
 class Settings(BaseSettings):
     """Environment (.env on the VPS). Secrets only ever come from here."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # env_ignore_empty: `cp .env.example .env` (all values blank) must start cleanly in paper mode
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore",
+                                      env_ignore_empty=True)
 
     mode: Literal["paper", "live"] | None = Field(default=None, alias="MODE")
     live_confirm: str | None = Field(default=None, alias="LIVE_CONFIRM")

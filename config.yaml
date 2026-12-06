@@ -10,7 +10,7 @@ starting_equity: 1000       # demo equity, not real money
 # --- sizing ---
 max_position_pct: 5         # paper: % of equity per trade
 min_position_quote: 5
-max_open_positions: 3       # MAX_OPEN_POSITIONS (env overrides)
+max_open_positions: 3       # MAX_OPEN_POSITIONS (env overrides; live hard max 3)
 cash_buffer_pct: 10         # always keep this % of equity uninvested
 
 # --- exits ---
@@ -19,10 +19,14 @@ take_profit_pct: 50
 trailing_stop_pct: 12       # 0 or null disables
 trailing_activate_pct: 15   # trailing arms once price is +15% over entry
 max_hold_minutes: 240       # time exit ("timeout"); null disables
-max_slippage_pct: 2         # paper fills AND live quotes above this are refused
+max_slippage_pct: 2         # entries: paper fills and live quotes above this are refused (live hard max 5)
+max_exit_slippage_pct: 15   # exits (SL/TP/trailing/timeout/kill switch): wider so stops can fill (live hard max 25)
+exit_alert_interval_minutes: 10   # refused/failed exits alert at most once per position per interval
+exit_critical_failures: 5         # consecutive failed exits -> critical alert
 
 # --- kill switch ---
 daily_loss_kill_switch_pct: 20     # Asia/Bangkok day; stays tripped until `python -m meme_agents reset-kill-switch`
+total_loss_kill_switch_pct: 50     # cumulative loss vs starting equity (catches a slow multi-day bleed)
 kill_switch_close_positions: true  # also exit open positions when it trips
 
 # --- loop timing ---
@@ -66,14 +70,18 @@ rugcheck:
 # --- live mode (Solana via Jupiter). Enforced by src/meme_agents/safety.py ---
 live:
   max_wallet_thb: 1000         # MAX_WALLET_THB; code hard ceiling is 1000
-  max_wallet_sol: null         # optional extra cap in SOL
-  thb_per_usd: 35.0            # manual FX rate (update by hand); cap_sol = max_wallet_thb / (thb_per_usd * SOL_USD)
+  max_wallet_sol: null         # optional extra cap in SOL (hard max 1.0 SOL regardless of price feed)
+  thb_per_usd: 35.0            # manual FX rate, must be in [25, 60]; cap_sol = max_wallet_thb / (thb_per_usd * SOL_USD)
   max_position_pct: 15         # per-trade cap in live mode, must be in (0, 20]
+  min_lp_locked_pct: 80        # live Rug Check: unknown or lower LP lock -> reject
+  max_wallet_overshoot_pct: 10 # no new buys while wallet > cap * 1.10
   auto_topup_enabled: false    # must stay false
   sol_fee_reserve: 0.02        # SOL never sized into trades (fees, rent)
   jupiter_base_url: https://api.jup.ag/swap/v2
   priority_fee_lamports: null  # null = Jupiter sets it automatically
-  max_attempts: 3
+  max_attempts: 3              # new orders only after the previous signature provably expired
+  simulate_before_send: true   # simulateTransaction on our RPC first; failure = not sent
+  blockhash_expiry_s: 90       # fallback expiry when the order has no lastValidBlockHeight
   confirm_timeout_s: 60
   confirm_poll_s: 2
 

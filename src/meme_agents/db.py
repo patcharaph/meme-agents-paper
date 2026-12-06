@@ -45,7 +45,11 @@ CREATE TABLE IF NOT EXISTS positions (
     high_water REAL NOT NULL,
     last_price REAL NOT NULL,
     liquidity_usd REAL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'open',
+    status TEXT NOT NULL DEFAULT 'open',   -- open | pending_open | pending_close | closed | void
+    pending_signature TEXT,
+    pending_since TEXT,
+    pending_reason TEXT,
+    pending_expected REAL,                -- expected SOL out for a pending sell (estimate)
     closed_at TEXT,
     exit_price REAL,
     proceeds REAL,
@@ -129,6 +133,14 @@ class Database:
             if self.path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(positions)").fetchall()}
+        for col, typ in (("pending_signature", "TEXT"), ("pending_since", "TEXT"), ("pending_reason", "TEXT"),
+                         ("pending_expected", "REAL")):
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE positions ADD COLUMN {col} {typ}")
 
     # -- low level -------------------------------------------------------
     def execute(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
@@ -204,15 +216,47 @@ class Database:
     # -- positions -------------------------------------------------------
     def insert_position(
         self, mode: str, trade_id: int, mint: str, symbol: str, pair: str, qty: float, entry_price: float,
-        cost: float, liquidity_usd: float,
+        cost: float, liquidity_usd: float, status: str = "open", pending_signature: str | None = None,
+        pending_reason: str | None = None,
     ) -> int:
         cur = self.execute(
             "INSERT INTO positions(trade_id,mode,mint,symbol,pair,qty,entry_price,cost,opened_at,high_water,"
-            "last_price,liquidity_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "last_price,liquidity_usd,status,pending_signature,pending_since,pending_reason)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (trade_id, mode, mint, symbol, pair, qty, entry_price, cost, _iso(utcnow()), entry_price, entry_price,
-             liquidity_usd),
+             liquidity_usd, status, pending_signature, _iso(utcnow()) if pending_signature else None,
+             pending_reason),
         )
         return int(cur.lastrowid)
+
+    def pending_positions(self, mode: str) -> list[dict]:
+        return self.query(
+            "SELECT * FROM positions WHERE status IN ('pending_open','pending_close') AND mode=? ORDER BY id",
+            (mode,))
+
+    def position_row(self, position_id: int) -> dict | None:
+        rows = self.query("SELECT * FROM positions WHERE id=?", (position_id,))
+        return rows[0] if rows else None
+
+    def set_pending(self, position_id: int, status: str, signature: str | None, reason: str | None,
+                    expected: float | None = None) -> None:
+        self.execute(
+            "UPDATE positions SET status=?, pending_signature=?, pending_since=?, pending_reason=?,"
+            " pending_expected=? WHERE id=?",
+            (status, signature, _iso(utcnow()) if signature else None, reason, expected, position_id),
+        )
+
+    def activate_position(self, position_id: int, qty: float, entry_price: float) -> None:
+        self.execute(
+            "UPDATE positions SET status='open', qty=?, entry_price=?, high_water=?, last_price=?,"
+            " pending_signature=NULL, pending_since=NULL, pending_reason=NULL, pending_expected=NULL WHERE id=?",
+            (qty, entry_price, entry_price, entry_price, position_id),
+        )
+
+    def void_position(self, position_id: int, reason: str) -> None:
+        """A buy that never landed: not a trade, excluded from win/loss stats."""
+        self.execute("UPDATE positions SET status='void', closed_at=?, close_reason=? WHERE id=?",
+                     (_iso(utcnow()), reason, position_id))
 
     def open_positions(self, mode: str) -> list[Position]:
         rows = self.query("SELECT * FROM positions WHERE status='open' AND mode=? ORDER BY id", (mode,))

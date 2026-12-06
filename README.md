@@ -68,7 +68,7 @@ Requires Python 3.12 and [uv](https://docs.astral.sh/uv/) (`uv.lock` pins every 
 
 ```bash
 uv sync                                  # install from the lock file
-uv run pytest                            # 87 tests, no network, no API keys needed
+uv run pytest                            # full suite, no network, no API keys needed
 uv run python -m meme_agents serve       # MODE=paper by default; creates data/meme_agents.db on first run
 # open http://127.0.0.1:8000  (dashboard)   http://127.0.0.1:8000/health
 ```
@@ -88,7 +88,7 @@ shell access to it.
 
 1. **Create the machine** (Ubuntu LTS or similar). Set the host timezone: `sudo timedatectl set-timezone Asia/Bangkok`.
 2. **Install Docker** and the compose plugin (see docs.docker.com/engine/install).
-3. **Copy the code:** `git clone git@github.com:patcharaph/meme-agents-paper.git /opt/meme-agents && cd /opt/meme-agents`
+3. **Copy the code:** `git clone https://github.com/patcharaph/meme-agents-paper.git /opt/meme-agents && cd /opt/meme-agents`
 4. **Create `.env` on the machine only:** `cp .env.example .env && chmod 600 .env`, then fill in values. For paper,
    `MODE=paper` and the alert channels are enough. Never commit it, never paste it in chat.
 5. **Data folders:** `mkdir -p data reports && sudo chown 10001 data reports` (the container runs as uid 10001).
@@ -99,13 +99,14 @@ shell access to it.
    http://127.0.0.1:8000.
 10. **Cron** (`crontab -e` on the host):
     ```
-    55 23 * * * /opt/meme-agents/scripts/push_daily_summary.sh >> /var/log/meme-agents-push.log 2>&1
+    55 23 * * * REPORT_REMOTE=git@github.com:patcharaph/meme-agents-paper.git /opt/meme-agents/scripts/push_daily_summary.sh >> /var/log/meme-agents-push.log 2>&1
     */5 * * * * /opt/meme-agents/scripts/watchdog.sh        >> /var/log/meme-agents-watchdog.log 2>&1
     ```
 
 ### Deploy key: separate from the wallet key
 
-The VPS pushes `reports/daily-summary.json` with an SSH **deploy key that can write to this repo only**:
+The VPS pushes `reports/daily-summary.json` to the **`reports` branch** with an SSH **deploy key that can write to
+this repo only**. Team bots read it at `reports/daily-summary.json` on that branch.
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/meme_agents_deploy -N "" -C "meme-agents VPS deploy key"
@@ -116,8 +117,10 @@ cat ~/.ssh/meme_agents_deploy.pub
 - It is a repo-scoped deploy key, not an account or organisation key.
 - It lives in `~/.ssh/` on the host. The **wallet key** lives only in `.env` (`WALLET_PRIVATE_KEY`). Never reuse
   one for the other. The deploy key never signs transactions.
-- `scripts/push_daily_summary.sh` refreshes the file, refuses to push anything secret-shaped, commits only
-  `reports/`, and pushes.
+- `scripts/push_daily_summary.sh` refreshes the file and refuses to push anything secret-shaped (key blocks,
+  `api-key`, RPC provider names, base58 strings of 64+ characters). It then copies `reports/` into a **separate
+  clone** (`/opt/meme-agents-reports` by default) and pushes the `reports` branch. It never pulls into
+  `/opt/meme-agents`, so the running code only changes when you deploy it yourself.
 
 ### Turning on live mode safely
 
@@ -127,13 +130,26 @@ cat ~/.ssh/meme_agents_deploy.pub
    it to a bank account or main wallet, and never automate top-ups.
 3. In `.env` on the VPS: `MODE=live`, `LIVE_CONFIRM=yes`, `WALLET_PRIVATE_KEY=…`, `SOLANA_RPC_URL=…` (a paid
    RPC such as Helius or QuickNode is recommended; prices vary, any provider works), optionally `JUPITER_API_KEY`.
-4. Check `config.yaml → live:` (`max_wallet_thb`, `thb_per_usd`, `max_position_pct` 10–20).
+4. Check `config.yaml → live:` (`max_wallet_thb`, `thb_per_usd` = today's rate within 25–60,
+   `max_position_pct` 10–20, `min_lp_locked_pct`). The code refuses values above its hard ceilings: 1,000 THB
+   or 1.0 SOL wallet, 20% per trade, 3 open positions, 5% entry and 25% exit slippage, 20% daily kill switch.
 5. `docker compose run --rm bot python -m meme_agents check-live`, then `docker compose up -d`.
 6. If the gate fails, the process exits with code 2 and lists every problem. Docker keeps retrying with backoff
    until you fix `.env` or set `MODE=paper`.
 
 Every live fill, exit and failure sends an alert. To stop live trading, set `MODE=paper` (or remove
 `LIVE_CONFIRM`) and run `docker compose up -d`.
+
+What the bot does on its own in live mode, so the alerts make sense:
+
+- **Pending trades.** If a swap was sent but the RPC cannot tell whether it landed, the bot never sends a second
+  one. It records a *pending* position with the signature, re-checks it every tick against the chain and the
+  wallet, and alerts once when it resolves.
+- **Exit failures.** A refused or failed exit alerts at most every 10 minutes per position; the 5th failure in a
+  row sends an `exit_failed_critical` alert. That usually means the pool has drained: check it by hand.
+- **Exit-only mode.** If the wallet is over its cap at restart while positions are still open, the bot starts
+  anyway but only manages exits, and alerts `exit_only`. Withdraw the excess by hand.
+- **Total-loss stop.** Besides the −20% daily kill switch, a −50% cumulative stop halts trading.
 
 ## Data sources
 
@@ -184,5 +200,5 @@ Every number here must match the trade log in SQLite and `reports/daily-summary.
 เดโมบอทเทรดเหรียญ meme แบบหลายเอเจนต์บน Solana: Scanner → Rug Check → Sizer → Executor → Logger. ทุกเอเจนต์ทำงานตามกฎ ส่วน LLM ใช้แค่เขียนเหตุผล.
 ค่าเริ่มต้นเป็น `MODE=paper` (fill จำลองที่คิดค่าธรรมเนียมและ slippage มีเพดาน slippage 2% และมี SL / TP / trailing stop).
 โหมด live สวอปผ่าน Jupiter สตาร์ทได้เฉพาะเมื่อตั้ง `LIVE_CONFIRM=yes` และผ่านเกณฑ์ทั้งหมด: วอลเล็ตไม่เกิน 1,000 บาท, เพดานต่อไม้ไม่เกิน 20%, มี `MAX_OPEN_POSITIONS`, kill switch −20% และไม่มีการเติมเงินอัตโนมัติ.
-คีย์วอลเล็ตอยู่ที่ `.env` บน VPS เท่านั้น. Deploy key ใช้ push `reports/daily-summary.json` และเป็นคนละอันกับคีย์วอลเล็ต.
+คีย์วอลเล็ตอยู่ที่ `.env` บน VPS เท่านั้น. Deploy key ใช้ push `reports/daily-summary.json` ไปที่ branch `reports` และเป็นคนละอันกับคีย์วอลเล็ต.
 บอทในทีมอ่านไฟล์นี้จาก GitHub ได้อย่างเดียว. ผลจริงจะใส่หลัง dry run และ live โดยไม่แต่งตัวเลข. เหรียญ meme เสี่ยงขาดทุนทั้งจำนวน

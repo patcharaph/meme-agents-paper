@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 import httpx
 
-from ..http import SourceError
+from ..http import SourceError, redact
 
 LAMPORTS_PER_SOL = 1_000_000_000
 
@@ -36,7 +36,7 @@ class SolanaRpc:
                         raise SourceError(f"rpc {method}: {body['error']}")
                     return body["result"]
             except httpx.HTTPError as e:
-                last = str(e)
+                last = redact(e)
             self._sleep(1.5 * (attempt + 1))
         raise SourceError(f"rpc {method} failed: {last}")
 
@@ -61,16 +61,11 @@ class SolanaRpc:
         res = self.call("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
         return (res.get("value") or [None])[0]
 
-    def wait_confirmed(self, signature: str, timeout_s: float, poll_s: float) -> tuple[bool, str | None]:
-        """(confirmed, error). Confirmed means 'confirmed' or 'finalized' with no on-chain error."""
-        deadline = time.monotonic() + timeout_s
-        while True:
-            st = self.signature_status(signature)
-            if st:
-                if st.get("err"):
-                    return False, f"transaction failed on-chain: {st['err']}"
-                if st.get("confirmationStatus") in ("confirmed", "finalized"):
-                    return True, None
-            if time.monotonic() >= deadline:
-                return False, "confirmation timeout"
-            self._sleep(poll_s)
+    def get_block_height(self) -> int:
+        return int(self.call("getBlockHeight", [{"commitment": "confirmed"}]))
+
+    def simulate(self, signed_tx_b64: str) -> object | None:
+        """Returns the simulation error (None = would succeed). Raises SourceError if RPC is unavailable."""
+        res = self.call("simulateTransaction", [signed_tx_b64, {
+            "encoding": "base64", "sigVerify": False, "replaceRecentBlockhash": False, "commitment": "confirmed"}])
+        return (res.get("value") or {}).get("err")

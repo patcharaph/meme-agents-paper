@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -77,10 +78,19 @@ def create_app(runtime: Runtime | None = None, run_worker: bool | None = None) -
     @app.get("/health")
     def health(request: Request):
         rt: Runtime = request.app.state.rt
-        worker_alive = rt.thread is None or rt.thread.is_alive()
-        body = {"status": "ok" if worker_alive else "worker_dead", "mode": rt.mode,
-                "kill_switch": rt.kill_switch.active}
-        return JSONResponse(body, status_code=200 if worker_alive else 503)
+        status = "ok"
+        age = None
+        if rt.thread is not None:
+            if not rt.thread.is_alive():
+                status = "worker_dead"
+            elif rt.heartbeat is not None:
+                age = round(time.monotonic() - rt.heartbeat, 1)
+                # a round can legitimately wait on rate limits / confirmations; beyond this the loop is stuck
+                if age > max(300.0, 3 * rt.cfg.scan_interval_s):
+                    status = "worker_stalled"
+        body = {"status": status, "mode": rt.mode, "kill_switch": rt.kill_switch.active,
+                "exit_only": rt.orchestrator.exit_only, "heartbeat_age_s": age}
+        return JSONResponse(body, status_code=200 if status == "ok" else 503)
 
     @app.get("/api/state")
     def api_state(request: Request):

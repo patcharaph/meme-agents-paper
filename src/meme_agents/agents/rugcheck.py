@@ -31,7 +31,24 @@ class RugCheckClient:
         return self.client.get_json(f"/v1/tokens/{mint}/report")
 
 
+REQUIRED_KEYS = ("mintAuthority", "freezeAuthority")  # present-but-null means revoked; absent means unknown
+
+
+def structural_problems(report: object) -> list[str]:
+    """A report we cannot read fully is a reject, never a pass."""
+    if not isinstance(report, dict):
+        return ["report is not a JSON object"]
+    p = [f"report missing '{k}'" for k in REQUIRED_KEYS if k not in report]
+    holders = report.get("topHolders")
+    if not isinstance(holders, list) or not holders:
+        p.append("report has no topHolders")
+    return p
+
+
 def evaluate_report(report: dict, cfg: RugCheckConfig) -> RugVerdict:
+    broken = structural_problems(report)
+    if broken:
+        return RugVerdict(passed=False, reasons=broken, facts={"malformed_report": True})
     reasons: list[str] = []
     known = report.get("knownAccounts") or {}
 

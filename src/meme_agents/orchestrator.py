@@ -7,6 +7,7 @@ manage_once(): price feed -> Executor.mark_to_market -> kill switch -> exits -> 
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from .agents.rugcheck import RugCheckAgent
@@ -16,7 +17,7 @@ from .config import RiskConfig
 from .db import Database
 from .executors.base import Executor
 from .http import SourceError
-from .models import CloseReason, Quote, TradeIntent
+from .models import CloseReason, Quote, TradeIntent, utcnow
 from .risk import KillSwitch, evaluate_exit
 from .scanner.scanner import Scanner
 from .trade_logger import TradeLogger
@@ -45,6 +46,14 @@ class Orchestrator:
         self.db, self.cfg, self.scanner, self.rug, self.sizer = db, cfg, scanner, rug, sizer
         self.executor, self.price_feed, self.logger = executor, price_feed, logger
         self.kill_switch, self.notifier = kill_switch, notifier
+        self.exit_only = False  # set when live restarts with the wallet over its cap: manage exits, never buy
+
+    def _pending(self) -> list[dict]:
+        fn = getattr(self.executor, "pending_positions", None)
+        return fn() if fn else []
+
+    def held_mints(self) -> set[str]:
+        return {p.mint for p in self.executor.get_positions()} | {r["mint"] for r in self._pending()}
 
     @property
     def live(self) -> bool:
@@ -55,13 +64,16 @@ class Orchestrator:
         if self.kill_switch.active:
             self.logger.info("orchestrator", "skip", "kill switch active: scan skipped, no new positions")
             return
+        if self.exit_only:
+            self.logger.info("orchestrator", "skip", "exit-only mode (wallet over cap): scan skipped")
+            return
         res = self.scanner.scan()
         for name, err in res.source_errors.items():
             self.logger.error("scanner", f"source {name} unavailable, skipped this round: {err}")
         self.logger.info("scanner", "scan", f"{len(res.candidates)} candidates, {len(res.filtered)} filtered out",
                          {"filtered": [(c.symbol, why) for c, why in res.filtered[:30]]})
         for c in res.candidates:
-            if self.kill_switch.active:
+            if self.kill_switch.active or self.exit_only:
                 break
             self._process_candidate(c)
 
@@ -77,7 +89,8 @@ class Orchestrator:
         if not verdict.passed:
             return
         eq = self.executor.get_equity()
-        decision = self.sizer.size(eq.equity, eq.cash, len(self.executor.get_positions()), self.kill_switch.active)
+        n_open = len(self.executor.get_positions()) + len(self._pending())
+        decision = self.sizer.size(eq.equity, eq.cash, n_open, self.kill_switch.active or self.exit_only)
         self.logger.size_result(trade_id, c, decision.ok, decision.size_quote, decision.reason)
         if not decision.ok:
             return
@@ -91,11 +104,18 @@ class Orchestrator:
                 self.notifier.send("live_fill", text)
         else:
             self.logger.open_refused(trade_id, c, fill, equity_after)
-            if self.live and not fill.extra.get("rejected"):
+            if self.live and fill.extra.get("pending"):
+                self.notifier.send("live_order_pending", f"{c.symbol}: {fill.error}")
+            elif self.live and not fill.extra.get("rejected"):
                 self.notifier.send("live_order_failed", f"{c.symbol}: {fill.error}")
 
     # -- position management ---------------------------------------------
     def manage_once(self) -> None:
+        reconcile = getattr(self.executor, "reconcile", None)
+        if reconcile:
+            for ev in reconcile():
+                self.logger.reconciled(ev.trade_id, ev.symbol, ev.kind, ev.message, ev.data)
+                self.notifier.send(f"live_{ev.kind}", ev.message)  # each event is a one-time state change
         positions = self.executor.get_positions()
         if positions:
             try:
@@ -114,9 +134,13 @@ class Orchestrator:
 
         if self.kill_switch.update(eq.equity):
             st = self.kill_switch.state or {}
-            msg = (f"daily loss {st.get('drop_pct')}% >= {self.cfg.daily_loss_kill_switch_pct}% "
-                   f"(day start {st.get('day_start_equity'):.4f} -> {eq.equity:.4f} {eq.currency}). "
-                   "No new positions until the owner resets it on the VPS.")
+            if st.get("type") == "total":
+                msg = (f"total loss {st.get('drop_pct')}% >= {self.cfg.total_loss_kill_switch_pct}% of starting "
+                       f"equity ({st.get('starting_equity'):.4f} -> {eq.equity:.4f} {eq.currency}). Trading halted.")
+            else:
+                msg = (f"daily loss {st.get('drop_pct')}% >= {self.cfg.daily_loss_kill_switch_pct}% "
+                       f"(day start {st.get('day_start_equity'):.4f} -> {eq.equity:.4f} {eq.currency}). "
+                       "No new positions until the owner resets it on the VPS.")
             self.logger.error("kill_switch", msg)
             self.notifier.send("kill_switch", msg)
 
@@ -138,11 +162,35 @@ class Orchestrator:
         fill = self.executor.close(pos.id, reason)
         equity_after = self.executor.get_equity().equity
         if fill.ok:
+            if fill.extra.get("balance_zero"):
+                reason = f"{reason}:balance_zero"
             text = self.logger.closed(pos.trade_id, pos.symbol, pos.entry_price, fill, reason, equity_after)
+            self.db.execute("DELETE FROM kv WHERE key=?", (f"exit_fail:{pos.id}",))
             if self.live:
                 self.notifier.send("live_exit", text)
             return True
         self.logger.close_refused(pos.trade_id, pos.symbol, fill, reason, equity_after)
-        if self.live and not fill.extra.get("rejected"):
-            self.notifier.send("live_exit_failed", f"{pos.symbol} ({reason}): {fill.error}")
+        if fill.extra.get("pending"):
+            self.notifier.send("live_exit_pending", f"{pos.symbol} ({reason}): {fill.error}")
+            return False
+        self._exit_failure_alert(pos.id, pos.symbol, reason, fill.error or "unknown error",
+                                 bool(fill.extra.get("rejected")))
         return False
+
+    def _exit_failure_alert(self, position_id: int, symbol: str, reason: str, error: str, rejected: bool,
+                            now: datetime | None = None) -> None:
+        """Every refused/failed exit is alerted (rejected ones too), at most once per interval per position;
+        the Nth consecutive failure escalates to a critical alert immediately."""
+        now = now or utcnow()
+        key = f"exit_fail:{position_id}"
+        st = self.db.get(key) or {"count": 0, "last_alert": None}
+        st["count"] += 1
+        n, critical_at = st["count"], self.cfg.exit_critical_failures
+        last = datetime.fromisoformat(st["last_alert"]) if st["last_alert"] else None
+        due = last is None or now - last >= timedelta(minutes=self.cfg.exit_alert_interval_minutes)
+        kind = "exit_failed_critical" if n >= critical_at else "exit_failed"
+        if due or n == critical_at:
+            what = "refused" if rejected else "failed"
+            self.notifier.send(kind, f"{symbol} exit ({reason}) {what} {n}x in a row: {error}")
+            st["last_alert"] = now.isoformat()
+        self.db.set(key, st)

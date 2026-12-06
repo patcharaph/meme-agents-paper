@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Callable
 
 from .config import TZ, RiskConfig
 from .db import Database
@@ -39,10 +40,13 @@ class KillSwitch:
     owner runs `python -m meme_agents reset-kill-switch` on the VPS. Auto-restart must not re-arm trading.
     """
 
-    def __init__(self, db: Database, mode: str, pct: float | None):
+    def __init__(self, db: Database, mode: str, pct: float | None, total_pct: float | None = None,
+                 starting_equity: Callable[[], float] | None = None):
         self.db = db
         self.mode = mode
         self.pct = pct
+        self.total_pct = total_pct  # cumulative stop vs starting equity
+        self.starting_equity = starting_equity
 
     @property
     def key(self) -> str:
@@ -70,11 +74,23 @@ class KillSwitch:
     def update(self, equity: float, now: datetime | None = None) -> bool:
         """Returns True only at the moment the switch trips."""
         start = self.day_start_equity(equity, now)
-        if self.active or not self.pct or start <= 0:
+        if self.active:
+            return False
+        if self.total_pct and self.starting_equity:
+            base = self.starting_equity()
+            if base > 0 and (base - equity) / base * 100 >= self.total_pct:
+                self.db.set(self.key, {
+                    "type": "total", "tripped_at": (now or utcnow()).isoformat(), "date": bangkok_date(now),
+                    "starting_equity": base, "day_start_equity": start, "equity": equity,
+                    "drop_pct": round((base - equity) / base * 100, 2),
+                })
+                return True
+        if not self.pct or start <= 0:
             return False
         drop_pct = (start - equity) / start * 100
         if drop_pct >= self.pct:
             self.db.set(self.key, {
+                "type": "daily",
                 "tripped_at": (now or utcnow()).isoformat(),
                 "date": bangkok_date(now),
                 "day_start_equity": start,

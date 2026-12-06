@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -12,8 +13,25 @@ import httpx
 log = logging.getLogger(__name__)
 
 
+_URL_RX = re.compile(r"(?P<base>[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s?#'\"]+)[^\s'\"<>]*")
+_KEYVAL_RX = re.compile(r"(?i)(api[-_]?key|apikey|token|secret|password|auth)(\s*[=:]\s*)[^\s&'\",;]+")
+
+
+def redact(text: object) -> str:
+    """Strip path/query from every URL (RPC providers put keys there) and mask key=value secrets."""
+    s = str(text)
+    s = _URL_RX.sub(lambda m: m.group("base") + "/<redacted>" if m.group(0) != m.group("base") else m.group(0), s)
+    return _KEYVAL_RX.sub(lambda m: m.group(1) + m.group(2) + "<redacted>", s)
+
+
 class SourceError(RuntimeError):
-    """A data source is down, rate-limited past our retries, or returned garbage. Callers skip the round."""
+    """A data source is down, rate-limited past our retries, or returned garbage. Callers skip the round.
+
+    The message is always redacted, so it is safe to log, alert and store.
+    """
+
+    def __init__(self, message: object = ""):
+        super().__init__(redact(message))
 
 
 class RateLimiter:

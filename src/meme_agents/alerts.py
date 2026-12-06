@@ -14,6 +14,7 @@ from typing import Protocol
 import httpx
 
 from .config import Settings
+from .http import redact
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ class MultiNotifier:
         self.mode = mode
 
     def send(self, kind: str, message: str) -> bool:
-        text = f"[meme-agents/{self.mode}] {kind}: {message}"
+        text = redact(f"[meme-agents/{self.mode}] {kind}: {message}")
         log.warning("ALERT %s", text)
         if not self.channels:
             log.error("alert not delivered: no alert channel configured (%s)", kind)

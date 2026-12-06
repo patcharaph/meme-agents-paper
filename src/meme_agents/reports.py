@@ -52,6 +52,12 @@ def build_summary(db: Database, mode: str, eq: EquityView, kill_switch: KillSwit
     if kill_switch.active:
         status = "kill_switch"
     last_error = db.get("last_error")
+    # publish only a short category, never the raw message (it could carry provider URLs or details)
+    err_code = None
+    if isinstance(last_error, dict):
+        err_code = f"{last_error.get('agent', '?')}:{last_error.get('code') or 'other'}"
+    elif last_error:
+        err_code = "other"
     series = [r["equity"] for r in db.equity_series(mode, limit=100_000)]
     return {
         "date": bangkok_date(now),
@@ -69,7 +75,7 @@ def build_summary(db: Database, mode: str, eq: EquityView, kill_switch: KillSwit
         "max_drawdown": round(max_drawdown_pct(series), 4),
         "open_positions": len(db.open_positions(mode)),
         "running_status": status,
-        "last_error": (last_error or {}).get("message") if isinstance(last_error, dict) else last_error,
+        "last_error": err_code,
         "kill_switch": kill_switch.state,
         "generated_at": (now or utcnow()).astimezone(TZ).isoformat(timespec="seconds"),
     }

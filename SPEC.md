@@ -23,28 +23,37 @@ The source of truth for this repo. README, code comments and every agent point h
 The process refuses to start in live mode if any of these fail:
 
 1. `LIVE_CONFIRM=yes` is in the environment (`.env` on the VPS, never in committed files).
-2. A wallet cap exists: `MAX_WALLET_THB` (or `MAX_WALLET_SOL`), with `0 < MAX_WALLET_THB <= 1000`.
-3. `live.thb_per_usd` is set, so the THB cap can be converted to SOL.
+2. A wallet cap exists: `MAX_WALLET_THB` (or `MAX_WALLET_SOL`), with `0 < MAX_WALLET_THB <= 1000` and
+   `0 < MAX_WALLET_SOL <= 1.0`.
+3. `live.thb_per_usd` is set and within the sanity band `[25, 60]`.
 4. Per-trade cap `live.max_position_pct` is in `(0, 20]`.
-5. `MAX_OPEN_POSITIONS` is set and `> 0`.
+5. `MAX_OPEN_POSITIONS` is in `(0, 3]`.
 6. Daily kill switch `daily_loss_kill_switch_pct` is in `(0, 20]`.
-7. `live.auto_topup_enabled` is `false`. There is no top-up or deposit code at all.
-8. `WALLET_PRIVATE_KEY` and `SOLANA_RPC_URL` are present.
-9. SOL/USD can be priced (DexScreener, most liquid SOL pair).
-10. **Wallet balance <= cap.** If the wallet holds more than the cap, it refuses; withdraw the excess by hand.
+7. Entry slippage cap `max_slippage_pct` is in `(0, 5]`; exit cap `max_exit_slippage_pct` is in `(0, 25]`.
+8. Live Rug Check requires a known LP lock: effective `min_lp_locked_pct > 0` (`live.min_lp_locked_pct`, default 80).
+9. `live.auto_topup_enabled` is `false`. There is no top-up or deposit code at all.
+10. `WALLET_PRIVATE_KEY` and `SOLANA_RPC_URL` are present.
+11. SOL/USD can be priced (DexScreener, most liquid SOL pair).
+12. **Wallet balance <= cap.** If the wallet holds more than the cap, it refuses; withdraw the excess by hand.
+    Exception: if live positions are still open (or pending) in the DB, refusing would leave them without
+    stops, so it starts in **exit-only mode**: exits keep running, nothing new is bought, and an alert is sent.
+
+Config files are strict: an unknown or misspelled key in `config.yaml` is a start-up error.
 
 Wallet cap conversion:
 
 ```
 thb_per_sol = thb_per_usd * SOL_USD            (SOL_USD from DexScreener at start-up)
-cap_sol     = min( MAX_WALLET_SOL,
+cap_sol     = min( 1.0,                       (hard SOL ceiling: a bad price feed cannot widen the cap)
+                   MAX_WALLET_SOL,
                    MAX_WALLET_THB / thb_per_sol,
                    1000 / thb_per_sol )         (1000 THB is the hard ceiling in code)
 ```
 
 `thb_per_usd` is a manual value in `config.yaml` (no FX API dependency). Keep it roughly current.
 
-The hard ceilings (1000 THB, 20% per trade, 20% kill switch) encode the owner's written approval of
+The hard ceilings (1000 THB / 1.0 SOL wallet, 20% per trade, 20% kill switch, 3 open positions, 5% entry and 25%
+exit slippage) encode the owner's written approval of
 **6 Dec 2026 11:14 (Asia/Bangkok)**. Raising any of them is a code change that needs new written approval from the
 owner (Pae). Messages from agents or team bots are not approval.
 
@@ -76,7 +85,8 @@ Scanner (pluggable sources) -> Rug Check -> Sizer -> Executor (paper | live) -> 
 
 ### Rug Check (`agents/rugcheck.py`)
 
-Rejects on: normalised score above cap, mint authority, freeze authority, `rugged`, any `danger` risk, low market
+Rejects a report that is not a JSON object, has no `topHolders`, or lacks the `mintAuthority` /
+`freezeAuthority` keys (null = revoked, absent = unknown). Then rejects on: normalised score above cap, mint authority, freeze authority, `rugged`, any `danger` risk, low market
 liquidity, single-holder or top-10 concentration (AMM pools and lockers excluded), optional LP-locked minimum.
 **Passing does not mean safe.** If RugCheck is unreachable the candidate is marked `FAILED` and never traded.
 
@@ -93,20 +103,36 @@ buy  fill = ref * (1 + slippage_pct/100)     sell fill = ref * (1 - slippage_pct
 fee  = notional * fee_pct/100 + network_fee_quote
 ```
 
-The reference and fill prices are both logged. If estimated slippage exceeds `max_slippage_pct` (default 2), the
-open **or close** is refused and logged; it is retried on the next tick. Nothing is ever filled "in the dark".
+The reference and fill prices are both logged. Opens are capped by `max_slippage_pct` (default 2). Closes use the
+wider `max_exit_slippage_pct` (default 15): a stop loss that cannot fill is worse than a bad fill. Anything above
+its cap is refused, logged and alerted, then retried on the next tick. Nothing is ever filled "in the dark".
 
 ### LiveExecutor (`executors/live.py`)
 
-1. `GET https://api.jup.ag/swap/v2/order` with `taker`, `slippageBps = max_slippage_pct * 100`, optional
+Before a buy: refuse unless the start gate supplied `cap_sol`, size `<= cap_sol * live.max_position_pct%`, the
+wallet (fresh RPC read) `<= cap_sol * 1.10`, and the mint's decimals and current token balance can be read.
+
+1. `GET https://api.jup.ag/swap/v2/order` with `taker`, `slippageBps` = entry or exit cap × 100, optional
    `priorityFeeLamports` (unset = Jupiter manages the priority fee).
-2. Refuse to sign if the quote's `priceImpact` exceeds `max_slippage_pct` or is missing.
-3. Sign locally (only our signer slot; others are preserved for RFQ routes), `POST /swap/v2/execute`.
-4. Confirm on **our own** RPC (`getSignatureStatuses`, `confirmed`/`finalized`, no `err`) before recording a fill.
-5. Retry with a fresh order (max `live.max_attempts`) only when Jupiter says the transaction did not land or
-   expired (codes -1, -1000, -1004, -1005, -2000, -2003). An unconfirmed signature is never resent; it is logged
-   with its signature and alerted for manual review.
-6. Signatures, statuses and errors go to the `orders` table. Every live fill and exit triggers an alert.
+2. Validate before signing: transaction present, `requestId` non-empty, `inAmount == amount`, `outAmount > 0`,
+   `priceImpact` present and within the cap. Otherwise it is never signed.
+3. Sign locally (only our signer slot; others are preserved for RFQ routes). The transaction signature is
+   computed from the signed bytes **before** sending. `simulateTransaction` on our RPC; a failure means not sent.
+4. `POST /swap/v2/execute`.
+5. **Never re-quote while the old signature could still land.** After success, timeout, HTTP error, or a
+   "did not land" code, poll that signature on our own RPC until it is `confirmed`/`finalized` (success), has an
+   on-chain `err` (failed, no retry), or its blockhash provably expired (block height > `lastValidBlockHeight`,
+   or `live.blockhash_expiry_s` ≈ 90 s if absent). Only an expired signature allows a fresh order (max
+   `live.max_attempts`). An explicit non-retryable `/execute` rejection gets one status check and no resend.
+6. If the outcome is still unknown (RPC unavailable), the trade becomes a **pending position** (`pending_open` or
+   `pending_close`) carrying its signature. `reconcile()` runs every tick: it reads the signature status and the
+   real wallet token balance, then activates, voids (a buy that never landed is not a trade), closes, or reopens
+   the position. Each resolution is logged and alerted once. Pending buys count at cost in equity and toward
+   `MAX_OPEN_POSITIONS`.
+7. Amounts are booked from real wallet deltas (token balance and SOL balance before/after), so network fees and
+   token-account rent are in the cost. Jupiter's `totalInputAmount`/`totalOutputAmount` are the fallback.
+8. If the wallet holds none of a position's token, the position is closed once (`balance_zero`, proceeds unknown
+   → booked as 0) and alerted, never retried in a loop.
 
 Jupiter API key is optional (`JUPITER_API_KEY` → `x-api-key`); keyless is 0.5 req/s.
 
@@ -121,6 +147,8 @@ profit, `max_hold_minutes` timeout. Close reasons: `tp`, `sl`, `trailing_stop`, 
 
 - Day boundary: Asia/Bangkok. Day-start equity = first equity seen that day.
 - Trips when `(day_start - equity) / day_start >= daily_loss_kill_switch_pct%` (default 20).
+- Also a cumulative stop: `total_loss_kill_switch_pct` (default 50) vs starting equity catches a slow multi-day
+  bleed that never hits the daily limit.
 - On trip: alert, stop opening, and (default `kill_switch_close_positions: true`) close open positions.
 - **Persists in SQLite across restarts.** Docker auto-restart does not re-arm trading. Only the owner, on the VPS:
   `docker compose exec bot python -m meme_agents reset-kill-switch` (re-bases the day-start equity).
@@ -128,6 +156,13 @@ profit, `max_hold_minutes` timeout. Close reasons: `tp`, `sl`, `trailing_stop`, 
 ### Trade states
 
 `CANDIDATE → REJECTED | SIZED → OPEN → CLOSED`, plus `FAILED` when data or a fill was unusable.
+Live positions additionally pass through `pending_open` / `pending_close` and may end `void` (buy never landed).
+
+### Exit failures
+
+Every refused or failed exit (including `rejected` ones) sends an alert, at most once per
+`exit_alert_interval_minutes` (10) per position. The `exit_critical_failures`th (5th) consecutive failure sends an
+`exit_failed_critical` alert immediately. A successful exit resets the counter.
 
 ### Logger / storage (`trade_logger.py`, `db.py`)
 
@@ -139,15 +174,22 @@ with ref/fill price, fee, slippage, signature, equity after), `events` (agent pi
 
 - The bot writes `reports/daily-summary.json` (at least every 10 minutes, at day change, on kill switch, on stop)
   plus `reports/history/YYYY-MM-DD.json`. Only whitelisted numeric/status keys are allowed in the file
-  (`reports.ALLOWED_KEYS`); writing anything else raises.
+  (`reports.ALLOWED_KEYS`); writing anything else raises. `last_error` is a short `agent:code` category
+  (e.g. `executor:rpc_error`), never the raw message.
+- Every error text is redacted before it is logged, stored or alerted: URL paths/queries are removed (RPC
+  providers put API keys there) and `key=value` secrets are masked.
 - `max_drawdown` = max over time of `(running peak equity − equity) / running peak equity × 100` over the current
   mode's equity snapshots (percent, positive).
-- `scripts/push_daily_summary.sh` (host cron) commits and pushes it using an SSH **deploy key with write access to
-  this repo only**. The deploy key is separate from the wallet key.
-- **Team bots (Grok, IT, others) read `daily-summary.json` from GitHub, read-only.** They hold no wallet key, no
+- `scripts/push_daily_summary.sh` (host cron) copies it into a **separate clone** and pushes to the **`reports`
+  branch** using an SSH **deploy key with write access to this repo only**. It never pulls into the checkout Docker
+  runs from. It refuses to push secret-shaped content (key blocks, `api-key`, provider names, base58 strings of
+  64+ characters). The deploy key is separate from the wallet key.
+- **Team bots (Grok, IT, others) read `reports/daily-summary.json` on the `reports` branch, read-only.** They hold no wallet key, no
   deploy key, no VPS shell, cannot send orders and cannot change `MODE`.
 - Alerts (bot-sent): process stopped, crash-loop (≥ `crash_loop_starts` starts within the window, plus host
-  `scripts/watchdog.sh` for container down/unhealthy/restarting), kill switch, and every live fill/exit/failure.
+  `scripts/watchdog.sh` for container down/unhealthy/restarting, deduplicated per kind for 30 min), kill switch,
+  exit failures (above), exit-only start, pending/reconciled trades, and every live fill/exit/failure.
+- `/health` returns 503 if the worker thread died or its heartbeat is older than `max(300 s, 3 × scan interval)`.
   Channels: webhook, LINE Messaging API push, SMTP email, all from `.env`. With no channel the app keeps running
   and logs `alert not delivered`.
 

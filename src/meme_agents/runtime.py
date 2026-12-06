@@ -11,7 +11,7 @@ from datetime import timedelta
 from .agents.rugcheck import RUGCHECK_BASE, RugCheckAgent, RugCheckClient
 from .agents.sizer import Sizer
 from .alerts import MultiNotifier, Notifier, build_notifier
-from .config import RiskConfig, Settings, effective_max_position_pct, load_risk_config
+from .config import RiskConfig, Settings, effective_max_position_pct, effective_rugcheck, load_risk_config
 from .db import Database
 from .executors.base import Executor
 from .executors.paper import PaperExecutor
@@ -44,6 +44,7 @@ class Runtime:
     live_limits: LiveLimits | None = None
     stop_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
+    heartbeat: float | None = None  # monotonic time of the last completed worker loop
 
     @property
     def mode(self) -> str:
@@ -86,6 +87,7 @@ class Runtime:
             except Exception as e:  # noqa: BLE001 - one bad round must not kill the bot
                 log.exception("pipeline round failed")
                 self.logger.error("orchestrator", f"round failed: {type(e).__name__}: {e}")
+            self.heartbeat = time.monotonic()
             self.stop_event.wait(1.0)
 
     def stop(self) -> None:
@@ -137,11 +139,16 @@ def build_runtime(
             rpc = SolanaRpc(settings.solana_rpc_url)
             live_balance_sol = live_balance_sol or (lambda: rpc.get_balance_lamports(str(keypair.pubkey())) / LAMPORTS_PER_SOL)
             live_sol_usd = live_sol_usd or feed.sol_usd
-        live_limits = check_live_startup(settings, cfg, live_balance_sol, live_sol_usd)
+        db = db or getattr(executor, "db", None) or Database(settings.db_path)
+        has_open = bool(db.query("SELECT 1 FROM positions WHERE mode='live' AND status IN "
+                                 "('open','pending_open','pending_close') LIMIT 1"))
+        live_limits = check_live_startup(settings, cfg, live_balance_sol, live_sol_usd, has_open_positions=has_open)
         if executor is None:
             headers = {"x-api-key": settings.jupiter_api_key.get_secret_value()} if settings.jupiter_api_key else {}
             jup = JupiterClient(ApiClient(cfg.live.jupiter_base_url, rl.jupiter_per_sec, headers=headers))
-            executor = LiveExecutor(db or Database(settings.db_path), cfg, keypair, rpc, jup, feed.sol_usd)
+            executor = LiveExecutor(db, cfg, keypair, rpc, jup, feed.sol_usd, cap_sol=live_limits.cap_sol)
+        else:
+            executor.cap_sol = live_limits.cap_sol
 
     db = db or getattr(executor, "db", None) or Database(settings.db_path)
     executor = executor or PaperExecutor(db, cfg)
@@ -154,10 +161,11 @@ def build_runtime(
         cfg.scanner.sources, gecko=gecko, dexscreener=dex_client, chain=cfg.scanner.chain,
         dexscreener_queries=cfg.scanner.dexscreener_queries,
     )
-    held = lambda mint: any(p.mint == mint for p in executor.get_positions())  # noqa: E731
+    holder: dict = {}
+    held = lambda mint: mint in holder["orch"].held_mints()  # noqa: E731
     scanner = Scanner(sources, cfg.scanner, last_seen=db.last_seen_mint, is_held=held)
     rug = RugCheckAgent(rugcheck_client or RugCheckClient(ApiClient(RUGCHECK_BASE, rl.rugcheck_per_sec,
-                                                                    cache_ttl_s=300)), cfg.rugcheck)
+                                                                    cache_ttl_s=300)), effective_rugcheck(cfg))
     sizer = Sizer(
         max_position_pct=effective_max_position_pct(cfg),
         max_open_positions=cfg.max_open_positions,
@@ -166,9 +174,16 @@ def build_runtime(
         reserve_quote=cfg.live.sol_fee_reserve if mode == "live" else 0.0,
     )
     notifier = notifier or build_notifier(settings, list(cfg.alerts.channels), mode)
-    kill = KillSwitch(db, mode, cfg.daily_loss_kill_switch_pct)
+    def starting_equity() -> float:
+        if mode == "paper":
+            return float(cfg.starting_equity)
+        return float(db.get("live:starting_equity") or 0.0)
+
+    kill = KillSwitch(db, mode, cfg.daily_loss_kill_switch_pct, cfg.total_loss_kill_switch_pct, starting_equity)
     logger = TradeLogger(db, make_reason_writer(settings), mode, executor.currency)
     orch = Orchestrator(db, cfg, scanner, rug, sizer, executor, feed, logger, kill, notifier)
+    orch.exit_only = bool(live_limits and live_limits.exit_only)
+    holder["orch"] = orch
     return Runtime(settings, cfg, db, executor, orch, kill, notifier, logger, live_limits)
 
 
@@ -184,6 +199,10 @@ def on_process_start(rt: Runtime) -> None:
     if rt.kill_switch.active:
         rt.notifier.send("kill_switch", "process started with kill switch still active; trading stays halted "
                                         "until the owner runs reset-kill-switch")
+    if rt.orchestrator.exit_only and rt.live_limits:
+        rt.notifier.send("exit_only", f"wallet {rt.live_limits.wallet_sol:.4f} SOL > cap {rt.live_limits.cap_sol:.4f} "
+                                      "SOL with open positions: started in EXIT-ONLY mode (no new buys). "
+                                      "Withdraw the excess by hand.")
 
 
 def on_process_stop(rt: Runtime, reason: str = "shutdown") -> None:

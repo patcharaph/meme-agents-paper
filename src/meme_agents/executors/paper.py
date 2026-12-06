@@ -87,9 +87,10 @@ class PaperExecutor:
         slip = self._slippage(gross_ref, pos.liquidity_usd)
         fill = Fill(ok=False, side="sell", mint=pos.mint, ref_price=ref, qty=pos.qty, slippage_pct=slip,
                     position_id=pos.id)
-        if slip > self.cfg.max_slippage_pct:
-            # never close "in the dark": refuse, log, and retry next tick
-            fill.error = f"estimated slippage {slip:.2f}% > cap {self.cfg.max_slippage_pct}%"
+        cap = self.cfg.max_exit_slippage_pct  # exits get a wider (still bounded) cap than entries
+        if slip > cap:
+            # never close "in the dark": refuse, log, alert, and retry next tick
+            fill.error = f"estimated exit slippage {slip:.2f}% > exit cap {cap}%"
             fill.extra["rejected"] = True
             return fill
         fill_price = ref * (1 - slip / 100)

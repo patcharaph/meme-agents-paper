@@ -8,7 +8,7 @@ from solders.message import to_bytes_versioned
 from solders.transaction import VersionedTransaction
 
 from conftest import make_candidate
-from live_mocks import MockJupiter, MockRpc, unsigned_tx_b64
+from live_mocks import FEES, Chain, Clock, MockJupiter, MockRpc, unsigned_tx_b64
 from meme_agents.__main__ import main
 from meme_agents.config import RiskConfig, Settings, load_risk_config
 from meme_agents.db import Database
@@ -18,7 +18,8 @@ from meme_agents.executors.solana_rpc import SolanaRpc
 from meme_agents.http import ApiClient
 from meme_agents.models import TradeIntent
 from meme_agents.runtime import build_runtime
-from meme_agents.safety import HARD_MAX_WALLET_THB, LiveStartRefused, check_live_startup, wallet_cap_sol
+from meme_agents.safety import (HARD_MAX_WALLET_SOL, HARD_MAX_WALLET_THB, LiveStartRefused, check_live_startup,
+                                wallet_cap_sol)
 
 KP = Keypair()
 
@@ -85,6 +86,12 @@ def test_live_without_live_confirm_process_does_not_start(tmp_path, monkeypatch,
     ({"daily_loss_kill_switch_pct": None}, "daily_loss_kill_switch_pct"),
     ({"daily_loss_kill_switch_pct": 50}, "daily_loss_kill_switch_pct"),
     ({"live_auto_topup_enabled": True}, "auto_topup"),
+    ({"live_thb_per_usd": 1}, "thb_per_usd"),
+    ({"live_thb_per_usd": 100}, "thb_per_usd"),
+    ({"max_slippage_pct": 6}, "max_slippage_pct"),
+    ({"max_exit_slippage_pct": 30}, "max_exit_slippage_pct"),
+    ({"max_open_positions": 4}, "MAX_OPEN_POSITIONS"),
+    ({"live_min_lp_locked_pct": 0}, "min_lp_locked_pct"),
 ])
 def test_live_missing_safety_criterion_refuses(tmp_path, over, fragment):
     with pytest.raises(LiveStartRefused) as e:
@@ -111,10 +118,20 @@ def test_live_refuses_when_wallet_balance_over_cap(tmp_path):
 
 
 def test_max_wallet_sol_cannot_exceed_hard_thb_ceiling(tmp_path):
-    cfg = live_cfg(live_max_wallet_thb=None, live_max_wallet_sol=100)
+    cfg = live_cfg(live_max_wallet_thb=None, live_max_wallet_sol=1.0)
     assert wallet_cap_sol(cfg, SOL_USD) == pytest.approx(HARD_MAX_WALLET_THB / 35 / 100)
     with pytest.raises(LiveStartRefused, match="exceeds cap"):
-        gate(live_settings(tmp_path), cfg, balance=1.0)
+        gate(live_settings(tmp_path), cfg, balance=0.5)
+
+
+def test_max_wallet_sol_hard_ceiling(tmp_path):
+    with pytest.raises(LiveStartRefused, match="MAX_WALLET_SOL"):
+        gate(live_settings(tmp_path), live_cfg(live_max_wallet_sol=100))
+
+
+def test_hard_sol_cap_holds_even_if_sol_price_is_wrong():
+    # a broken feed saying SOL = $0.01 would make 1000 THB look like ~2,857 SOL
+    assert wallet_cap_sol(live_cfg(), 0.01) == HARD_MAX_WALLET_SOL
 
 
 def test_live_refuses_when_sol_price_unavailable(tmp_path):
@@ -137,15 +154,22 @@ def test_no_auto_topup_code_exists():
     assert "def topup" not in text.lower() and "def top_up" not in text.lower() and "def deposit" not in text.lower()
 
 
-# ---- LiveExecutor -------------------------------------------------------------
+# ---- LiveExecutor ---------------------------------------------------------------
 
-def make_live(tmp_path, jup: MockJupiter, rpc: MockRpc, cfg=None):
+CAP = 1000 / 35 / SOL_USD  # 0.2857 SOL
+
+
+def make_live(tmp_path, cfg=None, sol=200_000_000, cap_sol=CAP):
+    clock = Clock()
+    chain = Chain(clock, sol_lamports=sol)
+    jup, rpc = MockJupiter(KP, chain), MockRpc(chain)
     cfg = cfg or live_cfg()
     db = Database(tmp_path / "live.db")
-    jc = JupiterClient(ApiClient("https://api.jup.ag/swap/v2", per_second=1000,
-                                 transport=httpx.MockTransport(jup.handler), sleep=lambda s: None))
-    r = SolanaRpc("https://rpc.example", transport=httpx.MockTransport(rpc.handler), sleep=lambda s: None)
-    return LiveExecutor(db, cfg, KP, r, jc, sol_usd=lambda: SOL_USD, sleep=lambda s: None), db
+    jc = JupiterClient(ApiClient("https://api.jup.ag/swap/v2", per_second=1000, max_retries=0,
+                                 transport=httpx.MockTransport(jup.handler), sleep=clock.sleep))
+    r = SolanaRpc("https://rpc.example/?api-key=XYZ", transport=httpx.MockTransport(rpc.handler), sleep=clock.sleep)
+    ex = LiveExecutor(db, cfg, KP, r, jc, sol_usd=lambda: SOL_USD, cap_sol=cap_sol, sleep=clock.sleep, clock=clock)
+    return ex, db, jup, rpc, chain, clock
 
 
 def buy_intent(size_sol=0.03):
@@ -153,93 +177,245 @@ def buy_intent(size_sol=0.03):
     return TradeIntent(candidate=c, size_quote=size_sol, ref_price=c.price_usd / SOL_USD, trade_id=1)
 
 
-def test_live_open_signs_executes_confirms_and_records(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    ex, db = make_live(tmp_path, jup, rpc)
+def test_live_open_signs_simulates_executes_confirms_and_records(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
     f = ex.open(buy_intent())
     assert f.ok, f.error
     o = jup.orders[0]
     assert o["inputMint"].startswith("So111") and o["outputMint"] == "TOKEN"
-    assert o["amount"] == str(30_000_000) and o["taker"] == str(KP.pubkey())
-    assert o["slippageBps"] == "200"  # pinned to the 2% cap
-    # the transaction sent to /execute carries a valid signature from our wallet
+    assert o["inAmount"] == str(30_000_000) and o["taker"] == str(KP.pubkey())
+    assert o["slippageBps"] == 200  # pinned to the 2% entry cap
     tx = VersionedTransaction.from_bytes(base64.b64decode(jup.executes[0]["signedTransaction"]))
     assert tx.signatures[0].verify(KP.pubkey(), to_bytes_versioned(tx.message))
-    assert jup.executes[0]["requestId"] == "req1"
-    assert f.signature == "sig1"
-    assert f.qty == pytest.approx(1000.0)  # 1e9 raw / 10^6
-    assert f.fee == pytest.approx(15_000 / 1e9)
+    assert f.signature == str(tx.signatures[0])
+    assert rpc.calls.index("simulateTransaction") < rpc.calls.index("getSignatureStatuses")
+    assert f.qty == pytest.approx(1000.0)  # 1e9 raw / 10^6, from the real wallet token delta
+    assert f.fee == pytest.approx(FEES / 1e9)  # all-in cost from SOL balance delta minus route input
     assert len(ex.get_positions()) == 1
 
 
-def test_live_open_not_sent_when_price_impact_over_cap(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    jup.price_impact = -3.5
-    ex, _ = make_live(tmp_path, jup, rpc)
+# B1 ---------------------------------------------------------------------------------
+
+def test_execute_timeout_but_first_signature_landed_means_no_second_order(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.execute_results = [{"raise": True, "landed": True}]
     f = ex.open(buy_intent())
-    assert not f.ok and f.extra["rejected"] and "price impact" in f.error
-    assert jup.executes == []  # never signed or sent
-    assert ex.get_positions() == []
+    assert f.ok, f.error
+    assert len(jup.orders) == 1 and len(jup.executes) == 1
+    assert f.signature in chain.landed
 
 
-def test_live_retries_with_fresh_order_when_tx_did_not_land(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    jup.execute_results = [{"status": "Failed", "code": -1005, "error": "expired"}]
-    ex, _ = make_live(tmp_path, jup, rpc)
+def test_failed_to_land_code_but_signature_landed_means_no_second_order(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.execute_results = [{"status": "Failed", "code": -1000, "landed": True}]
     f = ex.open(buy_intent())
-    assert f.ok and len(jup.orders) == 2 and len(jup.executes) == 2
+    assert f.ok and len(jup.orders) == 1 and len(jup.executes) == 1
 
 
-def test_live_gives_up_after_max_attempts(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    jup.execute_results = [{"status": "Failed", "code": -1000}] * 5
+def test_requote_only_after_blockhash_provably_expired(tmp_path):
+    ex, db, jup, rpc, chain, clock = make_live(tmp_path)
+    jup.execute_results = [{"status": "Failed", "code": -1005, "landed": False}]
+    f = ex.open(buy_intent())
+    assert f.ok and len(jup.orders) == 2
+    lvbh = int(jup.orders[0]["lastValidBlockHeight"])
+    assert chain.height > lvbh  # we waited for expiry before the second order
+
+
+def test_requote_without_lvbh_waits_expiry_window(tmp_path):
+    ex, db, jup, rpc, chain, clock = make_live(tmp_path)
+    jup.with_lvbh = False
+    jup.execute_results = [{"raise": True, "landed": False}]
+    f = ex.open(buy_intent())
+    assert f.ok and len(jup.orders) == 2
+    assert clock.t >= ex.cfg.live.blockhash_expiry_s
+
+
+def test_gives_up_after_max_attempts_of_expired_signatures(tmp_path):
     cfg = live_cfg(); cfg.live.max_attempts = 3
-    ex, _ = make_live(tmp_path, jup, rpc, cfg)
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path, cfg)
+    jup.execute_results = [{"status": "Failed", "code": -1000, "landed": False}] * 5
     f = ex.open(buy_intent())
-    assert not f.ok and len(jup.executes) == 3 and ex.get_positions() == []
+    assert not f.ok and len(jup.executes) == 3 and ex.get_positions() == [] and ex.pending_positions() == []
 
 
-def test_live_non_retryable_failure_stops(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    jup.execute_results = [{"status": "Failed", "code": -2, "error": "invalid signed transaction"}]
-    ex, _ = make_live(tmp_path, jup, rpc)
+def test_non_retryable_failure_stops_without_requote(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.execute_results = [{"status": "Failed", "code": -2, "error": "invalid signed transaction", "landed": False}]
     f = ex.open(buy_intent())
-    assert not f.ok and len(jup.executes) == 1
+    assert not f.ok and len(jup.orders) == 1
 
 
-def test_live_waits_for_own_rpc_confirmation(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    rpc.statuses["sig1"] = {"confirmationStatus": "processed", "err": {"InstructionError": [0, "Custom"]}}
-    ex, _ = make_live(tmp_path, jup, rpc)
+def test_onchain_revert_is_failure_not_retry(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.execute_results = [{"status": "Success", "code": 0, "landed": False}]
+    orig = jup.handler
+
+    def handler(request):
+        resp = orig(request)
+        if request.url.path.endswith("/execute"):
+            chain.reverted.add(resp.json()["signature"])
+        return resp
+    ex.jupiter.client._client._transport = httpx.MockTransport(handler)
     f = ex.open(buy_intent())
-    assert not f.ok and "failed on-chain" in f.error and f.signature == "sig1"
+    assert not f.ok and "failed on-chain" in f.error and len(jup.orders) == 1
+
+
+# B2 ---------------------------------------------------------------------------------
+
+def test_no_buy_without_mint_decimals(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    rpc.balance_down = True
+    f = ex.open(buy_intent())
+    assert not f.ok and "not buying" in f.error and jup.orders == []
+
+
+def test_unknown_outcome_becomes_pending_and_reconciles_to_open(tmp_path):
+    ex, db, jup, rpc, chain, clock = make_live(tmp_path)
+    jup.execute_results = [{"raise": True, "landed": True}]
+    rpc.status_down = True  # cannot learn the outcome
+    f = ex.open(buy_intent())
+    assert not f.ok and f.extra["pending"] and f.signature
+    assert len(jup.orders) == 1  # never re-sent
+    assert [r["status"] for r in ex.pending_positions()] == ["pending_open"]
+    assert ex.get_equity().positions_value == pytest.approx(0.03)  # counted at cost, not vanished
+    rpc.status_down = False
+    events = ex.reconcile()
+    assert [e.kind for e in events] == ["reconciled_open"]
+    assert ex.pending_positions() == [] and ex.get_positions()[0].qty == pytest.approx(1000)
+    assert ex.reconcile() == []  # resolved once, not every tick
+
+
+def test_pending_buy_that_never_landed_is_voided_once(tmp_path):
+    from datetime import timedelta
+    from meme_agents.models import utcnow
+    ex, db, jup, rpc, chain, clock = make_live(tmp_path)
+    jup.execute_results = [{"raise": True, "landed": False}]
+    rpc.status_down = True
+    ex.open(buy_intent())
+    rpc.status_down = False
+    assert ex.reconcile() == []  # still inside the grace window
+    later = utcnow() + timedelta(seconds=ex.cfg.live.blockhash_expiry_s * 3)
+    assert [e.kind for e in ex.reconcile(now=later)] == ["reconciled_void"]
+    assert ex.reconcile(now=later) == []
+    from meme_agents.reports import trade_stats
+    assert trade_stats(db, "live")["trades"] == 0  # a void buy is not a trade
+
+
+def test_pending_sell_resolves_to_closed_when_balance_zero(tmp_path):
+    ex, db, jup, rpc, chain, clock = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    jup.out_amount = 40_000_000
+    jup.execute_results = [{"raise": True, "landed": True}]
+    rpc.status_down = True
+    out = ex.close(pid, "sl")
+    assert not out.ok and out.extra["pending"]
+    assert ex.get_positions() == [] and ex.pending_positions()[0]["status"] == "pending_close"
+    rpc.status_down = False
+    events = ex.reconcile()
+    assert [e.kind for e in events] == ["reconciled_close"]
+    row = db.position_row(pid)
+    assert row["status"] == "closed" and row["close_reason"] == "sl"
+    assert ex.reconcile() == []
+
+
+def test_zero_balance_position_closes_once_instead_of_looping(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    chain.token = 0  # sold elsewhere / late-landing sell
+    f = ex.close(pid, "tp")
+    assert f.ok and f.extra["balance_zero"]
     assert ex.get_positions() == []
+    assert ex.close(pid, "tp").error.endswith("not open")
 
 
-def test_live_unconfirmed_is_not_recorded_or_resent(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    rpc.statuses["sig1"] = None
-    cfg = live_cfg(); cfg.live.confirm_timeout_s = 0
-    ex, _ = make_live(tmp_path, jup, rpc, cfg)
+def test_reconcile_closes_open_position_whose_tokens_vanished(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    ex.open(buy_intent())
+    chain.token = 0
+    assert ex.reconcile() == []  # one empty read is not enough
+    assert [e.kind for e in ex.reconcile()] == ["balance_zero"]
+    assert ex.reconcile() == []
+
+
+def test_single_empty_balance_read_does_not_drop_position(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    ex.open(buy_intent())
+    held = chain.token
+    chain.token = 0
+    assert ex.reconcile() == []
+    chain.token = held  # lagging node recovered
+    assert ex.reconcile() == [] and ex.reconcile() == []
+    assert len(ex.get_positions()) == 1
+
+
+# B3 ---------------------------------------------------------------------------------
+
+def test_exits_use_wider_exit_slippage_cap(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    jup.price_impact = -8.0  # > 2% entry cap, < 15% exit cap
+    out = ex.close(pid, "sl")
+    assert out.ok, out.error
+    assert jup.orders[-1]["slippageBps"] == 1500
+
+
+def test_exit_refused_above_exit_cap(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    jup.price_impact = -20.0
+    out = ex.close(pid, "sl")
+    assert not out.ok and out.extra["rejected"] and len(ex.get_positions()) == 1
+
+
+# S3 ---------------------------------------------------------------------------------
+
+def test_buy_refused_when_wallet_above_cap_plus_10pct(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path, sol=int(CAP * 1.11 * 1e9))
     f = ex.open(buy_intent())
-    assert not f.ok and "timeout" in f.error and len(jup.executes) == 1
+    assert not f.ok and "no new buys" in f.error and jup.orders == []
 
 
-def test_live_close_sells_full_balance(tmp_path):
-    jup, rpc = MockJupiter(KP), MockRpc()
-    ex, db = make_live(tmp_path, jup, rpc)
+def test_buy_refused_when_size_over_per_trade_cap(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    f = ex.open(buy_intent(size_sol=CAP * 0.16))  # live max_position_pct = 15
+    assert not f.ok and "per-trade cap" in f.error and jup.orders == []
+
+
+def test_buy_refused_without_cap_from_gate(tmp_path):
+    ex, *_ = make_live(tmp_path, cap_sol=None)
+    assert "no wallet cap" in ex.open(buy_intent()).error
+
+
+# S5 ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("setup, fragment", [
+    (lambda j, r: setattr(j, "in_amount_override", 1), "inAmount"),
+    (lambda j, r: setattr(j, "out_amount", 0), "outAmount"),
+    (lambda j, r: setattr(j, "request_id", ""), "requestId"),
+    (lambda j, r: setattr(r, "simulate_err", {"InstructionError": [2, {"Custom": 6001}]}), "simulation failed"),
+    (lambda j, r: setattr(j, "price_impact", -3.5), "price impact"),
+])
+def test_invalid_order_or_failed_simulation_is_never_sent(tmp_path, setup, fragment):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    setup(jup, rpc)
+    f = ex.open(buy_intent())
+    assert not f.ok and f.extra["rejected"] and fragment in f.error
+    assert jup.executes == []
+
+
+def test_live_close_sells_full_balance_and_books_real_proceeds(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
     f = ex.open(buy_intent())
     jup.out_amount = 40_000_000  # 0.04 SOL back
     out = ex.close(f.position_id, "tp")
     assert out.ok
-    o = jup.orders[-1]
-    assert o["inputMint"] == "TOKEN" and o["amount"] == str(rpc.token_raw)
-    assert out.extra["pnl"] == pytest.approx(0.04 - 15_000 / 1e9 - (0.03 + 15_000 / 1e9))
+    assert jup.orders[-1]["inputMint"] == "TOKEN" and jup.orders[-1]["inAmount"] == str(1_000_000_000)
+    assert out.extra["pnl"] == pytest.approx((0.04 - FEES / 1e9) - (0.03 + FEES / 1e9))
     assert ex.get_positions() == []
 
 
 def test_live_equity_in_sol_from_rpc_balance(tmp_path):
-    ex, _ = make_live(tmp_path, MockJupiter(KP), MockRpc(balance_lamports=250_000_000))
+    ex, *_ = make_live(tmp_path, sol=250_000_000)
     eq = ex.get_equity()
     assert eq.currency == "SOL" and eq.cash == pytest.approx(0.25)
 
@@ -257,22 +433,56 @@ def test_load_keypair_formats():
     assert load_keypair(str(list(bytes(KP)))).pubkey() == KP.pubkey()
 
 
-def test_live_runtime_alerts_on_every_fill_and_exit(tmp_path, notifier, channel):
-    from conftest import FakePriceFeed, FakeRugClient, FakeSource
+def live_runtime(tmp_path, notifier, balance=0.2, cfg=None, db=None):
+    from conftest import FakePriceFeed, FakeRugClient, FakeSource, clean_report
     from meme_agents.scanner.base import SourceRegistry
 
-    jup, rpc = MockJupiter(KP), MockRpc(balance_lamports=200_000_000)
-    cfg = live_cfg()
+    cfg = cfg or live_cfg()
     cfg.scanner.min_age_minutes = 0
     cfg.scanner.sources = ["fake"]
-    ex, db = make_live(tmp_path, jup, rpc, cfg)
+    ex, db2, jup, rpc, chain, clock = make_live(tmp_path, cfg)
     reg = SourceRegistry()
     reg.register("fake", lambda **d: FakeSource([make_candidate(mint="TOKEN", price=0.0003)]))
-    feed = FakePriceFeed({"TOKEN": 0.0003})
-    rt = build_runtime(live_settings(tmp_path), cfg, db=db, registry=reg, executor=ex, price_feed=feed,
-                       rugcheck_client=FakeRugClient(), notifier=notifier,
-                       live_balance_sol=lambda: 0.2, live_sol_usd=lambda: SOL_USD)
+    rt = build_runtime(live_settings(tmp_path), cfg, db=db2, registry=reg, executor=ex,
+                       price_feed=FakePriceFeed({"TOKEN": 0.0003}),
+                       rugcheck_client=FakeRugClient(default=clean_report(lpLockedPct=100)), notifier=notifier,
+                       live_balance_sol=lambda: balance, live_sol_usd=lambda: SOL_USD)
+    return rt, ex, jup, rpc, chain
+
+
+def test_live_runtime_alerts_on_every_fill_and_exit(tmp_path, notifier, channel):
+    rt, ex, *_ = live_runtime(tmp_path, notifier)
     rt.orchestrator.scan_once()
     assert [k for k, _ in channel.sent] == ["live_fill"]
     rt.orchestrator.close_position(ex.get_positions()[0].id, "manual")
     assert [k for k, _ in channel.sent] == ["live_fill", "live_exit"]
+
+
+def test_live_rugcheck_rejects_unknown_lp_lock(tmp_path, notifier):
+    from conftest import FakeRugClient, clean_report
+    rt, ex, *_ = live_runtime(tmp_path, notifier)
+    rt.orchestrator.rug.client = FakeRugClient(default=clean_report())  # no LP lock info
+    rt.orchestrator.scan_once()
+    assert ex.get_positions() == []
+    assert "LP locked" in rt.db.recent_trades()[0]["reject_reason"]
+
+
+def test_restart_with_wallet_over_cap_and_open_positions_is_exit_only(tmp_path, notifier, channel):
+    from meme_agents.runtime import on_process_start
+    rt, ex, *_ = live_runtime(tmp_path, notifier)
+    rt.orchestrator.scan_once()
+    assert len(ex.get_positions()) == 1
+    # restart against the same DB file with the wallet now above its cap
+    rt2, ex2, jup2, *_ = live_runtime(tmp_path, notifier, balance=1.0)
+    assert rt2.orchestrator.exit_only and rt2.live_limits.exit_only
+    on_process_start(rt2)
+    assert "exit_only" in [k for k, _ in channel.sent]
+    rt2.orchestrator.scan_once()
+    assert jup2.orders == []  # no new buys
+    rt2.orchestrator.close_position(ex2.get_positions()[0].id, "manual")  # exits still work
+    assert ex2.get_positions() == []
+
+
+def test_over_cap_without_open_positions_still_refuses(tmp_path):
+    with pytest.raises(LiveStartRefused, match="exceeds cap"):
+        check_live_startup(live_settings(tmp_path), live_cfg(), lambda: 1.0, lambda: SOL_USD)

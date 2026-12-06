@@ -1,0 +1,28 @@
+# Runs on Pae's VPS. Secrets come from ./.env on the VPS (never committed, never baked into the image).
+services:
+  bot:
+    build: .
+    image: meme-agents:local
+    container_name: meme-agents
+    restart: unless-stopped          # auto-restart on crash/reboot
+    env_file: .env
+    environment:
+      TZ: Asia/Bangkok
+    ports:
+      - "127.0.0.1:8000:8000"        # dashboard on localhost only; use an SSH tunnel to view it
+    volumes:
+      - ./data:/app/data             # SQLite trade log
+      - ./reports:/app/reports       # daily-summary.json (pushed to GitHub by scripts/push_daily_summary.sh)
+      - ./config.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"              # log rotation
+        max-file: "5"

@@ -1,0 +1,172 @@
+"""Configuration: rules live in config.yaml (committed), secrets live in .env (never committed).
+
+See SPEC.md §"Configuration". Changing a rule must never require touching pipeline code.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+import yaml
+from pydantic import BaseModel, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+TIMEZONE = "Asia/Bangkok"
+TZ = ZoneInfo(TIMEZONE)
+
+
+class ScannerConfig(BaseModel):
+    sources: list[str] = ["geckoterminal_new", "geckoterminal_trending"]
+    chain: str = "solana"
+    min_age_minutes: float = 10
+    max_age_minutes: float = 60 * 24
+    min_liquidity_usd: float = 20_000
+    min_volume_h1_usd: float = 10_000
+    min_txns_h1: int = 50
+    # "volume spike": h1 volume vs the average hour of the last 6h
+    volume_spike_ratio: float = 2.0
+    # a candidate qualifies if it is new (inside the age window) OR spiking
+    require_new_or_spike: bool = True
+    candidate_cooldown_minutes: float = 120
+    max_candidates_per_scan: int = 10
+    dexscreener_queries: list[str] = []
+
+
+class RugCheckConfig(BaseModel):
+    max_score_normalised: float = 30  # RugCheck: 0..100, higher = riskier
+    reject_mint_authority: bool = True
+    reject_freeze_authority: bool = True
+    reject_rugged: bool = True
+    reject_danger_risks: bool = True
+    min_liquidity_usd: float = 20_000
+    max_single_holder_pct: float = 15
+    max_top10_holders_pct: float = 40
+    min_lp_locked_pct: float = 0  # 0 disables
+
+
+class PaperFillConfig(BaseModel):
+    """Paper fill model. slippage_pct = base_slippage_pct + impact_multiplier * size / (liquidity/2) * 100."""
+
+    fee_pct: float = 0.25  # DEX/aggregator fee per side, % of notional
+    network_fee_quote: float = 0.01  # flat per-trade network/priority fee in quote currency
+    base_slippage_pct: float = 0.3
+    impact_multiplier: float = 1.0
+
+
+class LiveConfig(BaseModel):
+    """Live-mode knobs. Safety-critical values are validated by safety.check_live_startup()."""
+
+    max_wallet_thb: float | None = None
+    max_wallet_sol: float | None = None
+    thb_per_usd: float | None = None  # manual FX rate used for MAX_WALLET_THB -> SOL; documented in SPEC
+    max_position_pct: float | None = None  # per-trade cap in live mode; must be in (0, 20]
+    auto_topup_enabled: bool = False  # must stay false; there is no top-up code at all
+    sol_fee_reserve: float = 0.02  # SOL kept back for fees/rent, never sized into trades
+    jupiter_base_url: str = "https://api.jup.ag/swap/v2"
+    priority_fee_lamports: int | None = None  # None = let Jupiter pick (documented default)
+    max_attempts: int = 3  # re-quote + re-sign + execute attempts
+    confirm_timeout_s: float = 60
+    confirm_poll_s: float = 2
+
+
+class RateLimits(BaseModel):
+    geckoterminal_per_min: float = 10  # docs disagree (10 vs 30); be conservative
+    dexscreener_per_min: float = 250  # pair/token endpoints ~300/min
+    rugcheck_per_sec: float = 1  # docs disagree (1 vs 3); be conservative
+    jupiter_per_sec: float = 0.5  # keyless tier
+    cache_ttl_s: float = 30
+
+
+class AlertsConfig(BaseModel):
+    channels: list[Literal["log", "webhook", "line", "email"]] = ["log", "webhook", "line", "email"]
+    crash_loop_starts: int = 3
+    crash_loop_window_minutes: float = 10
+
+
+class RiskConfig(BaseModel):
+    mode: Literal["paper", "live"] = "paper"
+    quote_currency: str = "USD"
+    starting_equity: float = 1000.0  # DEMO number for paper mode
+    max_position_pct: float | None = 5
+    min_position_quote: float = 5
+    max_open_positions: int | None = 3
+    cash_buffer_pct: float = 10  # keep this % of equity uninvested
+    stop_loss_pct: float = 15
+    take_profit_pct: float = 50
+    trailing_stop_pct: float | None = 12  # 0/None disables
+    trailing_activate_pct: float = 15  # trailing arms once price is this % above entry
+    max_hold_minutes: float | None = 240  # time exit ("timeout"); None disables
+    max_slippage_pct: float = 2
+    daily_loss_kill_switch_pct: float | None = 20
+    kill_switch_close_positions: bool = True
+    scan_interval_s: float = 60
+    mark_interval_s: float = 20
+    paper: PaperFillConfig = PaperFillConfig()
+    scanner: ScannerConfig = ScannerConfig()
+    rugcheck: RugCheckConfig = RugCheckConfig()
+    live: LiveConfig = LiveConfig()
+    rate_limits: RateLimits = RateLimits()
+    alerts: AlertsConfig = AlertsConfig()
+
+
+def effective_max_position_pct(cfg: "RiskConfig") -> float | None:
+    return cfg.live.max_position_pct if cfg.mode == "live" else cfg.max_position_pct
+
+
+class Settings(BaseSettings):
+    """Environment (.env on the VPS). Secrets only ever come from here."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    mode: Literal["paper", "live"] | None = Field(default=None, alias="MODE")
+    live_confirm: str | None = Field(default=None, alias="LIVE_CONFIRM")
+    config_path: Path = Field(default=Path("config.yaml"), alias="CONFIG_PATH")
+    db_path: Path = Field(default=Path("data/meme_agents.db"), alias="DB_PATH")
+    reports_dir: Path = Field(default=Path("reports"), alias="REPORTS_DIR")
+
+    # live-mode safety overrides (env wins over config.yaml)
+    max_wallet_thb: float | None = Field(default=None, alias="MAX_WALLET_THB")
+    max_wallet_sol: float | None = Field(default=None, alias="MAX_WALLET_SOL")
+    max_open_positions: int | None = Field(default=None, alias="MAX_OPEN_POSITIONS")
+
+    # live-mode secrets
+    wallet_private_key: SecretStr | None = Field(default=None, alias="WALLET_PRIVATE_KEY")
+    solana_rpc_url: str | None = Field(default=None, alias="SOLANA_RPC_URL")
+    jupiter_api_key: SecretStr | None = Field(default=None, alias="JUPITER_API_KEY")
+
+    # LLM (reasons only)
+    reason_writer: Literal["mock", "openrouter"] = Field(default="mock", alias="REASON_WRITER")
+    openrouter_api_key: SecretStr | None = Field(default=None, alias="OPENROUTER_API_KEY")
+    openrouter_model: str = Field(default="meta-llama/llama-3.1-8b-instruct", alias="OPENROUTER_MODEL")
+
+    # alerts
+    alert_webhook_url: SecretStr | None = Field(default=None, alias="ALERT_WEBHOOK_URL")
+    line_channel_token: SecretStr | None = Field(default=None, alias="LINE_CHANNEL_TOKEN")
+    line_to: str | None = Field(default=None, alias="LINE_TO")
+    smtp_host: str | None = Field(default=None, alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
+    smtp_user: str | None = Field(default=None, alias="SMTP_USER")
+    smtp_password: SecretStr | None = Field(default=None, alias="SMTP_PASSWORD")
+    alert_email_from: str | None = Field(default=None, alias="ALERT_EMAIL_FROM")
+    alert_email_to: str | None = Field(default=None, alias="ALERT_EMAIL_TO")
+
+    run_worker: bool = Field(default=True, alias="RUN_WORKER")
+
+
+def load_risk_config(path: Path | str | None, settings: Settings | None = None) -> RiskConfig:
+    data: dict = {}
+    if path and Path(path).exists():
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    cfg = RiskConfig.model_validate(data)
+    if settings is not None:
+        if settings.mode:
+            cfg.mode = settings.mode
+        if settings.max_wallet_thb is not None:
+            cfg.live.max_wallet_thb = settings.max_wallet_thb
+        if settings.max_wallet_sol is not None:
+            cfg.live.max_wallet_sol = settings.max_wallet_sol
+        if settings.max_open_positions is not None:
+            cfg.max_open_positions = settings.max_open_positions
+    return cfg

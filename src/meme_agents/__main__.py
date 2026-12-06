@@ -1,0 +1,76 @@
+"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|alert KIND MESSAGE]"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.environ.setdefault("TZ", "Asia/Bangkok")
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    ap = argparse.ArgumentParser(prog="meme_agents")
+    sub = ap.add_subparsers(dest="cmd")
+    s = sub.add_parser("serve", help="run API + dashboard + agent worker (default)")
+    s.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    s.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    sub.add_parser("check-live", help="run the live start gate and exit (no trading)")
+    sub.add_parser("reset-kill-switch", help="owner action on the VPS: re-arm trading after a kill switch")
+    sub.add_parser("write-summary", help="write reports/daily-summary.json now")
+    a = sub.add_parser("alert", help="send an alert through the configured channels (used by watchdog)")
+    a.add_argument("kind")
+    a.add_argument("message")
+    args = ap.parse_args(argv)
+    cmd = args.cmd or "serve"
+
+    from .safety import LiveStartRefused
+
+    if cmd == "alert":
+        from .alerts import build_notifier
+        from .config import Settings, load_risk_config
+
+        st = Settings()
+        cfg = load_risk_config(st.config_path, st)
+        ok = build_notifier(st, list(cfg.alerts.channels), cfg.mode).send(args.kind, args.message)
+        return 0 if ok else 1
+
+    from .runtime import build_runtime
+
+    try:
+        rt = build_runtime()
+    except LiveStartRefused as e:
+        print(str(e), file=sys.stderr)
+        return 2
+
+    if cmd == "check-live":
+        if rt.mode != "live":
+            print("MODE is paper; nothing to check. Set MODE=live to run the live gate.")
+        else:
+            lim = rt.live_limits
+            print(f"live gate passed: wallet {lim.wallet_sol:.4f} SOL <= cap {lim.cap_sol:.4f} SOL "
+                  f"(SOL ${lim.sol_usd:.2f}, {lim.thb_per_usd} THB/USD)")
+        return 0
+    if cmd == "reset-kill-switch":
+        was = rt.kill_switch.state
+        rt.kill_switch.reset(rt.executor.get_equity().equity)
+        rt.logger.info("owner", "kill_switch_reset", f"kill switch reset by owner (was {was})")
+        print(f"kill switch reset (was: {was})")
+        return 0
+    if cmd == "write-summary":
+        rt.write_summary()
+        print(f"wrote {rt.settings.reports_dir / 'daily-summary.json'}")
+        return 0
+
+    import uvicorn
+
+    from .app import create_app
+
+    uvicorn.run(create_app(rt), host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

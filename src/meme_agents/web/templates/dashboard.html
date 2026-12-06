@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>meme-agents · {{ mode }}</title>
+<style>
+  :root {
+    --bg: #0e1013; --panel: #161a1f; --line: #262c34; --text: #d8dee6; --muted: #8a94a3;
+    --up: #3fb68b; --down: #e5534b; --warn: #d4a72c; --accent: #6ea8fe;
+    font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 13px; }
+  header { display: flex; gap: 16px; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .02em; }
+  .pill { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.paper { color: var(--accent); border-color: var(--accent); }
+  .pill.live { color: var(--down); border-color: var(--down); font-weight: 700; }
+  .pill.running { color: var(--up); border-color: var(--up); }
+  .pill.kill_switch, .pill.stopped { color: var(--down); border-color: var(--down); }
+  main { padding: 16px 20px; display: grid; gap: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+  .tile .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .tile .v { font-size: 18px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--muted); } .warn { color: var(--warn); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; min-width: 0; }
+  section h2 { font-size: 12px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 1000px) { .grid2 { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; }
+  td.num, th.num { text-align: right; }
+  .scroll { max-height: 420px; overflow: auto; }
+  .events div { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+  .agent { display: inline-block; min-width: 82px; color: var(--accent); }
+  .banner { padding: 10px 12px; border-radius: 6px; border: 1px solid var(--down); color: var(--down); display: none; }
+  svg { width: 100%; height: 140px; display: block; }
+  footer { padding: 12px 20px 24px; color: var(--muted); font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>meme-agents</h1>
+  <span id="mode" class="pill {{ mode }}">{{ mode }}</span>
+  <span id="status" class="pill">…</span>
+  <span class="muted" id="updated"></span>
+</header>
+<main>
+  <div id="ks" class="banner"></div>
+  <div class="tiles" id="tiles"></div>
+
+  <section>
+    <h2>Equity (<span id="cur"></span>)</h2>
+    <svg id="chart" viewBox="0 0 1000 140" preserveAspectRatio="none"></svg>
+  </section>
+
+  <div class="grid2">
+    <section>
+      <h2>Agent pipeline (live log)</h2>
+      <div class="scroll events" id="events"></div>
+    </section>
+    <section>
+      <h2>Open positions</h2>
+      <div class="scroll"><table id="positions"></table></div>
+      <h2 style="margin-top:16px">Last error</h2>
+      <div id="lasterr" class="muted">none</div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Closed trades (all of them, wins and losses)</h2>
+    <div class="scroll"><table id="closed"></table></div>
+  </section>
+
+  <section>
+    <h2>Orders (filled, rejected, failed)</h2>
+    <div class="scroll"><table id="orders"></table></div>
+  </section>
+
+  <section>
+    <h2>Pipeline decisions per candidate</h2>
+    <div class="scroll"><table id="trades"></table></div>
+  </section>
+</main>
+<footer>
+  Demo for learning, not investment advice. Paper results are simulated and do not predict live results.
+  Passing Rug Check does not mean a token is safe; memecoins can go to zero. See SPEC.md.
+</footer>
+<script>
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = (v, d = 4) => (v === null || v === undefined || Number.isNaN(+v)) ? "–" : (+v).toLocaleString(undefined, {maximumFractionDigits: d});
+const px = (v) => (v === null || v === undefined) ? "–" : (+v).toPrecision(5);
+const signed = (v, d = 4) => v === null || v === undefined ? "–" : `<span class="${+v > 0 ? "up" : +v < 0 ? "down" : ""}">${+v > 0 ? "+" : ""}${num(v, d)}</span>`;
+const t = (iso) => iso ? new Date(iso).toLocaleString("en-GB", {timeZone: "Asia/Bangkok", hour12: false}) : "–";
+const table = (el, head, rows) => {
+  document.getElementById(el).innerHTML = "<tr>" + head.map(h => `<th class="${h[1] || ""}">${h[0]}</th>`).join("") + "</tr>" +
+    (rows.length ? rows.join("") : `<tr><td colspan="${head.length}" class="muted">none yet</td></tr>`);
+};
+
+function chart(series) {
+  const svg = document.getElementById("chart");
+  if (series.length < 2) { svg.innerHTML = '<text x="10" y="70" fill="#8a94a3" font-size="14">collecting equity snapshots…</text>'; return; }
+  const ys = series.map(p => p.equity), min = Math.min(...ys), max = Math.max(...ys), span = (max - min) || 1;
+  const pts = ys.map((y, i) => `${(i / (ys.length - 1) * 1000).toFixed(1)},${(130 - (y - min) / span * 120).toFixed(1)}`).join(" ");
+  const color = ys[ys.length - 1] >= ys[0] ? "#3fb68b" : "#e5534b";
+  svg.innerHTML = `<polyline fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" points="${pts}"/>` +
+    `<text x="4" y="12" fill="#8a94a3" font-size="11">${num(max)}</text><text x="4" y="138" fill="#8a94a3" font-size="11">${num(min)}</text>`;
+}
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("api/state")).json(); } catch (e) { document.getElementById("updated").textContent = "offline"; return; }
+  const m = s.summary, cur = m.currency;
+  document.getElementById("cur").textContent = cur;
+  const st = document.getElementById("status"); st.textContent = m.running_status; st.className = "pill " + m.running_status;
+  document.getElementById("updated").textContent = "updated " + t(m.generated_at) + " (Asia/Bangkok)";
+  const tiles = [
+    ["Equity", `${num(m.equity)} ${esc(cur)}`], ["Start", `${num(m.starting_equity)} ${esc(cur)}`],
+    ["PnL today", signed(m.pnl_day)], ["PnL total", signed(m.pnl_total)],
+    ["Closed trades", m.trades], ["Wins / losses", `<span class="up">${m.wins}</span> / <span class="down">${m.losses}</span>`],
+    ["Win rate", m.win_rate === null ? "–" : num(m.win_rate, 1) + "%"], ["Max drawdown", `<span class="down">${num(m.max_drawdown, 2)}%</span>`],
+    ["Open positions", `${m.open_positions} / ${s.config.max_open_positions ?? "–"}`],
+  ];
+  document.getElementById("tiles").innerHTML = tiles.map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  const ks = document.getElementById("ks");
+  if (m.kill_switch) { ks.style.display = "block"; ks.innerHTML = `KILL SWITCH tripped ${esc(t(m.kill_switch.tripped_at))}: daily drop ${num(m.kill_switch.drop_pct, 2)}% (from ${num(m.kill_switch.day_start_equity)} to ${num(m.kill_switch.equity)}). No new positions until the owner resets it on the VPS.`; }
+  else ks.style.display = "none";
+  document.getElementById("lasterr").textContent = m.last_error || "none";
+  chart(s.equity_series);
+
+  document.getElementById("events").innerHTML = s.events.map(e =>
+    `<div><span class="muted">${esc(t(e.ts))}</span> <span class="agent">${esc(e.agent)}</span> <span class="${e.kind === "error" || e.kind === "failed" ? "down" : e.kind.includes("reject") ? "warn" : ""}">${esc(e.message)}</span></div>`).join("") || '<div class="muted">no events yet</div>';
+
+  table("positions", [["Token"], ["Entry", "num"], ["Last", "num"], ["Qty", "num"], ["Cost", "num"], ["uPnL", "num"], ["Opened"]],
+    s.positions.map(p => `<tr><td>${esc(p.symbol)}</td><td class="num">${px(p.entry_price)}</td><td class="num">${px(p.last_price)}</td><td class="num">${num(p.qty, 2)}</td><td class="num">${num(p.cost)}</td><td class="num">${signed(p.unrealized_pnl)}</td><td>${esc(t(p.opened_at))}</td></tr>`));
+
+  table("closed", [["Token"], ["Entry", "num"], ["Exit", "num"], ["Cost", "num"], ["Proceeds", "num"], ["PnL", "num"], ["Close reason"], ["Closed"]],
+    s.closed.map(p => `<tr><td>${esc(p.symbol)}</td><td class="num">${px(p.entry_price)}</td><td class="num">${px(p.exit_price)}</td><td class="num">${num(p.cost)}</td><td class="num">${num(p.proceeds)}</td><td class="num">${signed(p.pnl)}</td><td>${esc(p.close_reason)}</td><td>${esc(t(p.closed_at))}</td></tr>`));
+
+  table("orders", [["Time"], ["Side"], ["Status"], ["Ref", "num"], ["Fill", "num"], ["Fee", "num"], ["Slip %", "num"], ["Equity after", "num"], ["Reason"]],
+    s.orders.map(o => `<tr><td>${esc(t(o.ts))}</td><td>${esc(o.side)}</td><td class="${o.status === "filled" ? "" : o.status === "rejected" ? "warn" : "down"}">${esc(o.status)}</td><td class="num">${px(o.ref_price)}</td><td class="num">${px(o.fill_price)}</td><td class="num">${num(o.fee)}</td><td class="num">${num(o.slippage_pct, 3)}</td><td class="num">${num(o.equity_after)}</td><td>${esc(o.error || o.reason)}${o.signature ? ` <span class="muted">sig ${esc(o.signature.slice(0, 10))}…</span>` : ""}</td></tr>`));
+
+  table("trades", [["#"], ["Token"], ["Source"], ["State"], ["Size", "num"], ["Why"]],
+    s.trades.map(tr => `<tr><td>${tr.id}</td><td>${esc(tr.symbol)}</td><td>${esc(tr.source)}</td><td>${esc(tr.state)}${tr.close_reason ? " · " + esc(tr.close_reason) : ""}</td><td class="num">${num(tr.size_quote)}</td><td>${esc(tr.reject_reason || tr.reason_text)}</td></tr>`));
+}
+refresh(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>

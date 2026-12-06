@@ -115,7 +115,9 @@ class Orchestrator:
         if reconcile:
             for ev in reconcile():
                 self.logger.reconciled(ev.trade_id, ev.symbol, ev.kind, ev.message, ev.data)
-                self.notifier.send(f"live_{ev.kind}", ev.message)  # each event is a one-time state change
+                # each event is a one-time state change; tokens vanishing is never routine
+                kind = "critical_balance_zero" if ev.kind == "balance_zero" else f"live_{ev.kind}"
+                self.notifier.send(kind, ev.message)
         positions = self.executor.get_positions()
         if positions:
             try:
@@ -166,7 +168,10 @@ class Orchestrator:
                 reason = f"{reason}:balance_zero"
             text = self.logger.closed(pos.trade_id, pos.symbol, pos.entry_price, fill, reason, equity_after)
             self.db.execute("DELETE FROM kv WHERE key=?", (f"exit_fail:{pos.id}",))
-            if self.live:
+            if fill.extra.get("balance_zero"):
+                self.notifier.send("critical_balance_zero", f"{pos.symbol}: wallet held 0 tokens at exit; position "
+                                   "closed with proceeds unknown (booked as 0). Check the wallet history.")
+            elif self.live:
                 self.notifier.send("live_exit", text)
             return True
         self.logger.close_refused(pos.trade_id, pos.symbol, fill, reason, equity_after)

@@ -75,6 +75,7 @@ class LiveConfig(_Strict):
     max_attempts: int = 3  # re-quote + re-sign + execute attempts (only after the previous tx provably expired)
     simulate_before_send: bool = True  # simulateTransaction on our RPC before /execute
     blockhash_expiry_s: float = 90  # fallback when the order has no lastValidBlockHeight
+    max_swap_seconds: float = 300  # total blocking budget of one swap incl. re-quotes; then fail or pending
     max_wallet_overshoot_pct: float = 10  # refuse new buys if wallet > cap * (1 + this/100)
     confirm_timeout_s: float = 60
     confirm_poll_s: float = 2

@@ -21,10 +21,14 @@ SOL_MINT = "So11111111111111111111111111111111111111112"
 FEES = 15_000  # priority + signature lamports per swap
 
 
-def unsigned_tx_b64(payer: Keypair) -> str:
+def unsigned_tx_b64(payer: Keypair, fee_payer: Keypair | None = None) -> str:
+    """Unsigned v0 tx where `payer` must sign. With fee_payer, someone else pays fees and owns signature slot 0
+    (gasless / JupiterZ RFQ shape): our signature then is NOT the transaction id."""
     ix = transfer(TransferParams(from_pubkey=payer.pubkey(), to_pubkey=Keypair().pubkey(), lamports=1))
-    msg = MessageV0.try_compile(payer.pubkey(), [ix], [], Hash.new_unique())  # unique -> unique signature
-    return base64.b64encode(bytes(VersionedTransaction.populate(msg, [Signature.default()]))).decode()
+    fp = (fee_payer or payer).pubkey()
+    msg = MessageV0.try_compile(fp, [ix], [], Hash.new_unique())  # unique -> unique signature
+    n = msg.header.num_required_signatures
+    return base64.b64encode(bytes(VersionedTransaction.populate(msg, [Signature.default()] * n))).decode()
 
 
 class Clock:
@@ -70,6 +74,8 @@ class MockJupiter:
         self.in_amount_override = None
         self.request_id = None
         self.with_lvbh = True
+        self.gasless_fee_payer: Keypair | None = None  # set -> RFQ/gasless-shaped order
+        self.sig_fee_payer_override = None
         # each entry: {"status","code",...} plus optional "raise": True (HTTP failure) and "landed": bool
         self.execute_results: list[dict] = []
         self.orders: list[dict] = []
@@ -78,14 +84,19 @@ class MockJupiter:
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/order"):
             q = dict(request.url.params)
+            self.last_params = q
+            fp = self.gasless_fee_payer
             o = {
-                "transaction": unsigned_tx_b64(self.kp),
+                "transaction": unsigned_tx_b64(self.kp, fp),
                 "requestId": self.request_id if self.request_id is not None else f"req{len(self.orders) + 1}",
                 "inputMint": q["inputMint"], "outputMint": q["outputMint"],
                 "inAmount": str(self.in_amount_override or q["amount"]), "outAmount": str(self.out_amount),
                 "priceImpact": self.price_impact, "slippageBps": int(q["slippageBps"]), "router": "metis",
                 "prioritizationFeeLamports": 10_000, "signatureFeeLamports": 5_000, "taker": q["taker"],
+                "signatureFeePayer": str(fp.pubkey()) if fp else q["taker"], "gasless": fp is not None,
             }
+            if self.sig_fee_payer_override is not None:
+                o["signatureFeePayer"] = self.sig_fee_payer_override
             if self.with_lvbh:
                 o["lastValidBlockHeight"] = str(self.chain.height + 150)
             self.orders.append(o)
@@ -94,6 +105,8 @@ class MockJupiter:
             body = json.loads(request.content)
             self.executes.append(body)
             sig = transaction_signature(body["signedTransaction"])
+            if self.gasless_fee_payer is not None:  # Jupiter adds the payer's signature: real id differs from ours
+                sig = f"payer-signed-{len(self.executes)}"
             spec = dict(self.execute_results.pop(0)) if self.execute_results else {"status": "Success", "code": 0}
             raise_http = spec.pop("raise", False)
             landed = spec.pop("landed", spec.get("status") == "Success")
@@ -117,6 +130,7 @@ class MockRpc:
         self.balance_down = False
         self.simulate_err = None
         self.status_override: dict[str, dict | None] = {}
+        self.hide_landed = False  # RPC never reports any signature (e.g. lagging/broken index)
         self.calls: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -128,7 +142,9 @@ class MockRpc:
             if self.status_down:
                 return httpx.Response(503)
             sig = p[0][0]
-            if sig in self.status_override:
+            if self.hide_landed:
+                st = None
+            elif sig in self.status_override:
                 st = self.status_override[sig]
             elif sig in c.reverted:
                 st = {"confirmationStatus": "confirmed", "err": {"InstructionError": [0, "Custom"]}}

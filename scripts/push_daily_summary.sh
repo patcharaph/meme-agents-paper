@@ -6,11 +6,12 @@
 # - The deploy key is NOT the wallet key: different file, different purpose, never in .env.
 # - Team bots read: https://github.com/<owner>/meme-agents-paper/blob/reports/reports/daily-summary.json
 #
-# Cron (host, Asia/Bangkok):  55 23 * * *  /opt/meme-agents/scripts/push_daily_summary.sh >> /var/log/meme-agents-push.log 2>&1
+# Cron (non-root user in the docker group, Asia/Bangkok), see README:
+#   55 23 * * * REPORT_REMOTE=git@github.com:patcharaph/meme-agents-paper.git bash /opt/meme-agents-paper/scripts/push_daily_summary.sh >> $HOME/meme-agents-push.log 2>&1
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"   # where docker compose runs (read-only for us)
-REPORTS_CLONE="${REPORTS_CLONE:-$REPO_DIR/../meme-agents-reports}"
+REPORTS_CLONE="${REPORTS_CLONE:-$HOME/meme-agents-reports}"   # owned by the cron user, outside the app checkout
 BRANCH="${REPORT_BRANCH:-reports}"
 DEPLOY_KEY="${DEPLOY_KEY:-$HOME/.ssh/meme_agents_deploy}"
 REMOTE="${REPORT_REMOTE:-$(git -C "$REPO_DIR" remote get-url origin)}"

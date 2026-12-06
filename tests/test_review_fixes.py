@@ -231,3 +231,20 @@ def test_misspelled_config_key_fails_loudly(tmp_path):
     bad.write_text("max_exit_slipage_pct: 40\n", encoding="utf-8")
     with pytest.raises(pydantic.ValidationError):
         load_risk_config(bad)
+
+
+def test_heartbeat_not_updated_when_round_throws(settings, cfg, db, notifier):
+    import threading
+    rt, *_ = paper_runtime(settings, cfg, db, notifier)
+
+    def boom():
+        raise RuntimeError("bad round")
+    rt.orchestrator.manage_once = boom
+    rt.heartbeat = None
+    t = threading.Thread(target=rt._loop, daemon=True)
+    t.start()
+    time.sleep(1.5)
+    rt.stop_event.set()
+    t.join(5)
+    assert rt.heartbeat is None
+    assert "round failed" in db.get("last_error")["message"]

@@ -486,3 +486,75 @@ def test_restart_with_wallet_over_cap_and_open_positions_is_exit_only(tmp_path, 
 def test_over_cap_without_open_positions_still_refuses(tmp_path):
     with pytest.raises(LiveStartRefused, match="exceeds cap"):
         check_live_startup(live_settings(tmp_path), live_cfg(), lambda: 1.0, lambda: SOL_USD)
+
+
+# Review 2 / item 1: gasless / RFQ orders and blind re-quotes ------------------------------------------
+
+def test_gasless_order_rejected_before_execute(tmp_path):
+    """PoC: fee payer owns signature slot 0 -> our computed id was 1111..., never 'seen', re-quoted -> triple buy."""
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.gasless_fee_payer = Keypair()
+    f = ex.open(buy_intent())
+    assert not f.ok and f.extra["rejected"]
+    assert "fee payer" in f.error or "signatureFeePayer" in f.error
+    assert jup.executes == [] and len(jup.orders) == 1
+    assert chain.token == 0 and ex.get_positions() == [] and ex.pending_positions() == []
+
+
+def test_signature_fee_payer_mismatch_rejected(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.sig_fee_payer_override = str(Keypair().pubkey())  # tx still ours, but Jupiter says someone else pays
+    f = ex.open(buy_intent())
+    assert not f.ok and f.extra["rejected"] and "signatureFeePayer" in f.error
+    assert jup.executes == []
+
+
+def test_order_excludes_rfq_router(tmp_path):
+    ex, db, jup, *_ = make_live(tmp_path)
+    ex.open(buy_intent())
+    assert jup.last_params["excludeRouters"] == "jupiterz"
+
+
+def test_timeout_landed_but_rpc_never_shows_it_buys_exactly_once(tmp_path):
+    """504 from /execute, the swap landed, our RPC never reports the signature: the token balance went up, so
+    it must be treated as landed (pending -> reconcile), never re-quoted."""
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.execute_results = [{"raise": True, "landed": True}]
+    rpc.hide_landed = True
+    f = ex.open(buy_intent())
+    assert len(jup.orders) == 1 and len(jup.executes) == 1
+    assert not f.ok and f.extra["pending"]
+    assert [r["status"] for r in ex.pending_positions()] == ["pending_open"]
+    from datetime import timedelta
+    from meme_agents.models import utcnow
+    later = utcnow() + timedelta(seconds=ex.cfg.live.blockhash_expiry_s * 3)
+    assert [e.kind for e in ex.reconcile(now=later)] == ["reconciled_open"]
+    assert ex.get_positions()[0].qty == pytest.approx(1000)
+
+
+def test_sell_timeout_landed_but_unseen_is_not_resold(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    jup.execute_results = [{"raise": True, "landed": True}]
+    rpc.hide_landed = True
+    out = ex.close(pid, "sl")
+    assert out.extra.get("pending") and len(jup.executes) == 2  # 1 buy + 1 sell, no second sell
+
+
+def test_swap_time_budget_caps_blocking(tmp_path):
+    cfg = live_cfg(); cfg.live.max_attempts = 10; cfg.live.max_swap_seconds = 200
+    ex, db, jup, rpc, chain, clock = make_live(tmp_path, cfg)
+    jup.execute_results = [{"status": "Failed", "code": -1000, "landed": False}] * 10
+    f = ex.open(buy_intent())
+    assert not f.ok and clock.t <= 200 + cfg.live.blockhash_expiry_s
+    assert len(jup.executes) < 10
+
+
+def test_balance_zero_close_is_critical_alert(tmp_path, notifier, channel):
+    rt, ex, jup, rpc, chain = live_runtime(tmp_path, notifier)
+    rt.orchestrator.scan_once()
+    chain.token = 0
+    rt.orchestrator.manage_once()  # first empty read: nothing yet
+    rt.orchestrator.manage_once()  # second: closed
+    assert "critical_balance_zero" in [k for k, _ in channel.sent]
+    assert ex.get_positions() == []

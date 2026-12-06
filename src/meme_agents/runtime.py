@@ -84,10 +84,11 @@ class Runtime:
                     self.write_summary()
                     next_report = now + 600
                     last_day, last_ks = day, ks
+                # only a round that completed counts: a loop that keeps throwing goes stale -> /health 503
+                self.heartbeat = time.monotonic()
             except Exception as e:  # noqa: BLE001 - one bad round must not kill the bot
                 log.exception("pipeline round failed")
                 self.logger.error("orchestrator", f"round failed: {type(e).__name__}: {e}")
-            self.heartbeat = time.monotonic()
             self.stop_event.wait(1.0)
 
     def stop(self) -> None:

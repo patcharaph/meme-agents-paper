@@ -10,8 +10,9 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("TZ", "Asia/Bangkok")
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from .logs import configure_logging
+
+    configure_logging()
     ap = argparse.ArgumentParser(prog="meme_agents")
     sub = ap.add_subparsers(dest="cmd")
     s = sub.add_parser("serve", help="run API + dashboard + agent worker (default)")
@@ -68,7 +69,14 @@ def main(argv: list[str] | None = None) -> int:
 
     from .app import create_app
 
-    uvicorn.run(create_app(rt), host=args.host, port=args.port, log_level="info")
+    from .logs import RedactFilter
+
+    config = uvicorn.Config(create_app(rt), host=args.host, port=args.port, log_level="info")
+    server = uvicorn.Server(config)  # Config() installs uvicorn's handlers; redact them before serving
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        for handler in logging.getLogger(name).handlers:
+            handler.addFilter(RedactFilter())
+    server.run()
     return 0
 
 

@@ -65,10 +65,25 @@ class JupiterOrder:
             total += int(r.get("signatureFeeLamports") or 0)
         return total
 
-    def validation_problems(self, amount: int) -> list[str]:
+    def validation_problems(self, amount: int, taker: str) -> list[str]:
         p = []
         if not self.transaction:
             p.append(f"no transaction: {self.error}")
+        # We must be the fee payer: it owns signature slot 0, i.e. the transaction id we track before sending.
+        # Gasless/RFQ orders have someone else in slot 0, so we could not know the id and would re-buy blindly.
+        fee_payer = self.raw.get("signatureFeePayer")
+        if fee_payer is not None and fee_payer != taker:
+            p.append(f"signatureFeePayer {fee_payer} is not our wallet (gasless/RFQ order)")
+        if self.raw.get("gasless"):
+            p.append("gasless order")
+        if self.transaction:
+            try:
+                payer = str(VersionedTransaction.from_bytes(base64.b64decode(self.transaction)).message.account_keys[0])
+            except Exception as e:  # noqa: BLE001
+                p.append(f"cannot decode transaction: {e}")
+            else:
+                if payer != taker:
+                    p.append(f"transaction fee payer {payer} is not our wallet")
         if not self.request_id:
             p.append("empty requestId")
         if self.in_amount != amount:
@@ -94,6 +109,7 @@ class JupiterClient:
         params: dict[str, Any] = {
             "inputMint": input_mint, "outputMint": output_mint, "amount": str(amount), "taker": taker,
             "slippageBps": slippage_bps,
+            "excludeRouters": "jupiterz",  # RFQ fills need a market-maker signature in slot 0: not trackable
         }
         if priority_fee_lamports is not None:
             params["priorityFeeLamports"] = priority_fee_lamports

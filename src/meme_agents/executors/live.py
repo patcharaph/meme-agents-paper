@@ -130,13 +130,16 @@ class LiveExecutor:
             return "confirmed", None
         return "unseen", None  # processed only: keep waiting
 
-    def _await_signature(self, signature: str, order: JupiterOrder) -> tuple[str, str | None]:
+    def _await_signature(self, signature: str, order: JupiterOrder,
+                         deadline: float | None = None) -> tuple[str, str | None]:
         """Poll until confirmed / failed / provably expired. Returns (state, error); state 'unknown' if RPC
         never answered. 'expired' is the ONLY state that allows sending a new order."""
         lv = self.cfg.live
         lvbh = order.last_valid_block_height
         start = self._clock()
         hard_deadline = start + lv.blockhash_expiry_s + max(lv.confirm_timeout_s, 30)
+        if deadline is not None:
+            hard_deadline = min(hard_deadline, deadline)
         answered = False
         while True:
             try:
@@ -159,10 +162,17 @@ class LiveExecutor:
             self._sleep(lv.confirm_poll_s)
 
     # -- swaps -------------------------------------------------------------
-    def _swap(self, input_mint: str, output_mint: str, amount: int, cap_pct: float) -> SwapOutcome:
+    def _swap(self, input_mint: str, output_mint: str, amount: int, cap_pct: float,
+              landed_check: Callable[[], bool] | None = None) -> SwapOutcome:
+        """landed_check: wallet-balance test run before any re-quote. If the balance moved, an earlier attempt
+        landed even though its signature was never seen -> pending, never a second swap."""
         lv = self.cfg.live
         last_err: str | None = None
+        deadline = self._clock() + lv.max_swap_seconds
         for attempt in range(1, lv.max_attempts + 1):
+            if attempt > 1 and self._clock() >= deadline:
+                return SwapOutcome("failed", None, None, None,
+                                   f"swap time budget {lv.max_swap_seconds:.0f}s exhausted; {last_err}")
             try:
                 order = self.jupiter.order(input_mint, output_mint, amount, self.owner, int(cap_pct * 100),
                                            lv.priority_fee_lamports)
@@ -170,7 +180,7 @@ class LiveExecutor:
                 last_err = f"order failed: {e}"
                 self._sleep(1)
                 continue
-            problems = order.validation_problems(amount)
+            problems = order.validation_problems(amount, self.owner)
             if problems:
                 return SwapOutcome("rejected", order, error="invalid order: " + "; ".join(problems))
             impact = order.price_impact_pct
@@ -212,7 +222,7 @@ class LiveExecutor:
                     return SwapOutcome("confirmed", order, sig, res)
                 return SwapOutcome("failed", order, sig, res, err or last_err)
 
-            state, err = self._await_signature(sig, order)
+            state, err = self._await_signature(sig, order, deadline)
             if state == "confirmed":
                 self._balance_cache = None
                 return SwapOutcome("confirmed", order, sig, res if (res or {}).get("status") == "Success" else None)
@@ -220,7 +230,16 @@ class LiveExecutor:
                 return SwapOutcome("failed", order, sig, res, err)
             if state == "unknown":
                 return SwapOutcome("pending", order, sig, res, err)
-            # expired: provably never landed -> a fresh order is allowed
+            # expired: never seen on our RPC. Before any re-quote, check the wallet itself.
+            if landed_check is not None:
+                try:
+                    moved = landed_check()
+                except SourceError as e:
+                    return SwapOutcome("pending", order, sig, res, f"signature {sig} unseen and balance unreadable "
+                                       f"({e}); not re-sending")
+                if moved:
+                    return SwapOutcome("pending", order, sig, res, f"signature {sig} unseen but wallet balance "
+                                       "changed: treating as landed, reconciling")
             last_err = f"signature {sig} expired without landing ({last_err or 'no confirmation'})"
             log.warning("live swap attempt %d expired; re-quoting", attempt)
         return SwapOutcome("failed", None, None, None, last_err or "swap failed")
@@ -254,7 +273,8 @@ class LiveExecutor:
             return refuse(f"wallet {bal:.6f} SOL > cap {self.cap_sol:.6f} SOL (+{self.cfg.live.max_wallet_overshoot_pct}%)"
                           "; no new buys")
 
-        out = self._swap(SOL_MINT, c.mint, lamports, self.cfg.max_slippage_pct)
+        out = self._swap(SOL_MINT, c.mint, lamports, self.cfg.max_slippage_pct,
+                         landed_check=lambda: self.rpc.get_token_balance(self.owner, c.mint)[0] > pre_tok)
         fill.signature = out.signature
         if out.order is not None and out.order.price_impact_pct is not None:
             fill.slippage_pct = abs(out.order.price_impact_pct)
@@ -331,7 +351,8 @@ class LiveExecutor:
             if raw <= 0:
                 return self._close_zero_balance(pos, reason, fill)
 
-        out = self._swap(pos.mint, SOL_MINT, raw, self.cfg.max_exit_slippage_pct)
+        out = self._swap(pos.mint, SOL_MINT, raw, self.cfg.max_exit_slippage_pct,
+                         landed_check=lambda: self.rpc.get_token_balance(self.owner, pos.mint)[0] < raw)
         fill.signature = out.signature
         if out.order is not None and out.order.price_impact_pct is not None:
             fill.slippage_pct = abs(out.order.price_impact_pct)

@@ -112,10 +112,13 @@ its cap is refused, logged and alerted, then retried on the next tick. Nothing i
 Before a buy: refuse unless the start gate supplied `cap_sol`, size `<= cap_sol * live.max_position_pct%`, the
 wallet (fresh RPC read) `<= cap_sol * 1.10`, and the mint's decimals and current token balance can be read.
 
-1. `GET https://api.jup.ag/swap/v2/order` with `taker`, `slippageBps` = entry or exit cap × 100, optional
-   `priorityFeeLamports` (unset = Jupiter manages the priority fee).
+1. `GET https://api.jup.ag/swap/v2/order` with `taker`, `slippageBps` = entry or exit cap × 100,
+   `excludeRouters=jupiterz`, optional `priorityFeeLamports` (unset = Jupiter manages the priority fee).
 2. Validate before signing: transaction present, `requestId` non-empty, `inAmount == amount`, `outAmount > 0`,
-   `priceImpact` present and within the cap. Otherwise it is never signed.
+   `priceImpact` present and within the cap, and **we are the fee payer**: `signatureFeePayer` (when present)
+   equals our wallet, `gasless` is not true, and the transaction's `account_keys[0]` is our wallet. Gasless/RFQ
+   orders put someone else in signature slot 0, so the transaction id could not be known before sending.
+   Anything failing validation is never signed.
 3. Sign locally (only our signer slot; others are preserved for RFQ routes). The transaction signature is
    computed from the signed bytes **before** sending. `simulateTransaction` on our RPC; a failure means not sent.
 4. `POST /swap/v2/execute`.
@@ -124,6 +127,10 @@ wallet (fresh RPC read) `<= cap_sol * 1.10`, and the mint's decimals and current
    on-chain `err` (failed, no retry), or its blockhash provably expired (block height > `lastValidBlockHeight`,
    or `live.blockhash_expiry_s` ≈ 90 s if absent). Only an expired signature allows a fresh order (max
    `live.max_attempts`). An explicit non-retryable `/execute` rejection gets one status check and no resend.
+   **Before any re-quote** the wallet itself is checked: if the token balance moved (buy: up; sell: down), or
+   cannot be read, an earlier attempt is treated as landed → pending, never a second swap. One swap blocks for
+   at most `live.max_swap_seconds` (300) including re-quotes; past that it fails (nothing in flight) or goes
+   pending (something in flight).
 6. If the outcome is still unknown (RPC unavailable), the trade becomes a **pending position** (`pending_open` or
    `pending_close`) carrying its signature. `reconcile()` runs every tick: it reads the signature status and the
    real wallet token balance, then activates, voids (a buy that never landed is not a trade), closes, or reopens
@@ -131,8 +138,8 @@ wallet (fresh RPC read) `<= cap_sol * 1.10`, and the mint's decimals and current
    `MAX_OPEN_POSITIONS`.
 7. Amounts are booked from real wallet deltas (token balance and SOL balance before/after), so network fees and
    token-account rent are in the cost. Jupiter's `totalInputAmount`/`totalOutputAmount` are the fallback.
-8. If the wallet holds none of a position's token, the position is closed once (`balance_zero`, proceeds unknown
-   → booked as 0) and alerted, never retried in a loop.
+8. If the wallet holds none of a position's token (two consecutive reads), the position is closed once
+   (`balance_zero`, proceeds unknown → booked as 0) with a `critical_balance_zero` alert, never retried in a loop.
 
 Jupiter API key is optional (`JUPITER_API_KEY` → `x-api-key`); keyless is 0.5 req/s.
 
@@ -190,14 +197,18 @@ with ref/fill price, fee, slippage, signature, equity after), `events` (agent pi
   `scripts/watchdog.sh` for container down/unhealthy/restarting, deduplicated per kind for 30 min), kill switch,
   exit failures (above), exit-only start, pending/reconciled trades, and every live fill/exit/failure.
 - `/health` returns 503 if the worker thread died or its heartbeat is older than `max(300 s, 3 × scan interval)`.
+  The heartbeat only advances after a round completes, so a loop that keeps throwing goes unhealthy.
   Channels: webhook, LINE Messaging API push, SMTP email, all from `.env`. With no channel the app keeps running
   and logs `alert not delivered`.
 
 ## Running on Pae's VPS
 
 Docker Compose (`docker-compose.yml`): `restart: unless-stopped`, healthcheck on `/health`, `TZ=Asia/Bangkok`,
-json-file log rotation (10 MB × 5), `.env` only on the machine, dashboard bound to `127.0.0.1`. Host cron runs the
-push script daily and the watchdog every 5 minutes. Recommended size: 1 vCPU, 1 GB RAM (no provider lock-in).
+json-file log rotation (10 MB × 5), `.env` only on the machine, dashboard bound to `127.0.0.1`. One install path,
+`/opt/meme-agents-paper`, owned by a non-root user in the `docker` group, whose cron runs the push script daily
+and the watchdog every 5 minutes (logs and state under that user's `$HOME`). `data/` and `reports/` belong to the
+container uid `10001:10001`. A GitHub ruleset on `main` (PR required, no force push, deploy keys not in the
+bypass list) keeps the deploy key confined to the `reports` branch. Recommended size: 1 vCPU, 1 GB RAM (no provider lock-in).
 Recommended before live: a 1–2 day paper dry run on the VPS (not a 2–4 week requirement). If the dry run shows a
 clear failure (cannot start, kill switch misbehaves, logs wrong), do not enable live until it is fixed.
 

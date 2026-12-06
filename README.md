@@ -84,24 +84,53 @@ uv run python -m meme_agents check-live          # run the live start gate witho
 ## Run on the VPS (Docker Compose)
 
 Pae rents and controls the VPS. 1 vCPU and 1 GB RAM are enough; pick any provider. Team bots get no SSH or
-shell access to it.
+shell access to it. There is **one install path: `/opt/meme-agents-paper`**, run by a **non-root user**
+(`meme` below) who owns the checkout, the deploy key and the cron jobs.
 
-1. **Create the machine** (Ubuntu LTS or similar). Set the host timezone: `sudo timedatectl set-timezone Asia/Bangkok`.
-2. **Install Docker** and the compose plugin (see docs.docker.com/engine/install).
-3. **Copy the code:** `git clone https://github.com/patcharaph/meme-agents-paper.git /opt/meme-agents && cd /opt/meme-agents`
-4. **Create `.env` on the machine only:** `cp .env.example .env && chmod 600 .env`, then fill in values. For paper,
-   `MODE=paper` and the alert channels are enough. Never commit it, never paste it in chat.
-5. **Data folders:** `mkdir -p data reports && sudo chown 10001 data reports` (the container runs as uid 10001).
-6. **Start:** `docker compose up -d --build`
-7. **Check health:** `docker compose ps` (should show `healthy`), `curl -s 127.0.0.1:8000/health`
-8. **Logs:** `docker compose logs -f --tail=200 bot` (rotated at 10 MB × 5 files)
-9. **Dashboard** (bound to localhost): from your laptop, `ssh -L 8000:127.0.0.1:8000 user@vps`, then open
-   http://127.0.0.1:8000.
-10. **Cron** (`crontab -e` on the host):
-    ```
-    55 23 * * * REPORT_REMOTE=git@github.com:patcharaph/meme-agents-paper.git /opt/meme-agents/scripts/push_daily_summary.sh >> /var/log/meme-agents-push.log 2>&1
-    */5 * * * * /opt/meme-agents/scripts/watchdog.sh        >> /var/log/meme-agents-watchdog.log 2>&1
-    ```
+**As root, once:**
+
+```bash
+timedatectl set-timezone Asia/Bangkok
+apt update && apt -y upgrade
+fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+curl -fsSL https://get.docker.com | sh                 # Docker + compose plugin
+ufw allow OpenSSH && ufw --force enable                 # dashboard stays on 127.0.0.1; no other port needed
+
+adduser --disabled-password --gecos "" meme
+usermod -aG docker meme                                 # cron jobs call `docker compose`
+git clone https://github.com/patcharaph/meme-agents-paper.git /opt/meme-agents-paper
+chown -R meme:meme /opt/meme-agents-paper
+cd /opt/meme-agents-paper && mkdir -p data reports && chown -R 10001:10001 data reports
+```
+
+The container runs as uid 10001, so `data/` and `reports/` must belong to `10001:10001`. If the logs show
+`sqlite3.OperationalError: unable to open database file`, `data/` is not writable by uid 10001. Fix it with
+`sudo chown -R 10001:10001 data reports` from `/opt/meme-agents-paper`, then `docker compose up -d`.
+
+The `docker` group is root-equivalent on this machine. Only Pae's own user belongs in it; never a team bot.
+
+**As `meme` (`su - meme`):**
+
+```bash
+cd /opt/meme-agents-paper
+cp .env.example .env && chmod 600 .env && nano .env     # MODE=paper + alert channel(s); never commit or paste it
+docker compose up -d --build
+docker compose ps                                       # should show (healthy) after ~30 s
+curl -s 127.0.0.1:8000/health
+docker compose logs -f --tail=200 bot                   # rotated at 10 MB x 5 files
+```
+
+- **Dashboard** (bound to localhost): from your laptop, `ssh -L 8000:127.0.0.1:8000 meme@<vps-ip>` (or `root@`),
+  then open http://127.0.0.1:8000.
+- **Update the code:** `cd /opt/meme-agents-paper && git pull && docker compose up -d --build`.
+
+**Cron** (as `meme`: `crontab -e`). Logs and state go under `$HOME`, so no root is needed:
+
+```
+55 23 * * * REPORT_REMOTE=git@github.com:patcharaph/meme-agents-paper.git bash /opt/meme-agents-paper/scripts/push_daily_summary.sh >> $HOME/meme-agents-push.log 2>&1
+*/5 * * * * bash /opt/meme-agents-paper/scripts/watchdog.sh >> $HOME/meme-agents-watchdog.log 2>&1
+```
 
 ### Deploy key: separate from the wallet key
 
@@ -109,18 +138,30 @@ The VPS pushes `reports/daily-summary.json` to the **`reports` branch** with an 
 this repo only**. Team bots read it at `reports/daily-summary.json` on that branch.
 
 ```bash
+# as meme
 ssh-keygen -t ed25519 -f ~/.ssh/meme_agents_deploy -N "" -C "meme-agents VPS deploy key"
 cat ~/.ssh/meme_agents_deploy.pub
 # GitHub → this repo → Settings → Deploy keys → Add deploy key → paste → tick "Allow write access"
+REPORT_REMOTE=git@github.com:patcharaph/meme-agents-paper.git bash /opt/meme-agents-paper/scripts/push_daily_summary.sh
 ```
 
 - It is a repo-scoped deploy key, not an account or organisation key.
-- It lives in `~/.ssh/` on the host. The **wallet key** lives only in `.env` (`WALLET_PRIVATE_KEY`). Never reuse
-  one for the other. The deploy key never signs transactions.
+- It lives in `/home/meme/.ssh/`. The **wallet key** lives only in `.env` (`WALLET_PRIVATE_KEY`). Never reuse one
+  for the other. The deploy key never signs transactions.
 - `scripts/push_daily_summary.sh` refreshes the file and refuses to push anything secret-shaped (key blocks,
   `api-key`, RPC provider names, base58 strings of 64+ characters). It then copies `reports/` into a **separate
-  clone** (`/opt/meme-agents-reports` by default) and pushes the `reports` branch. It never pulls into
-  `/opt/meme-agents`, so the running code only changes when you deploy it yourself.
+  clone** (`$HOME/meme-agents-reports`) and pushes the `reports` branch. It never pulls into
+  `/opt/meme-agents-paper`, so the running code only changes when you deploy it yourself.
+
+**Stop the deploy key from writing `main`.** Write access on a deploy key covers every branch, so add a ruleset:
+GitHub → repo → Settings → Rules → Rulesets → **New branch ruleset**:
+
+- Name `protect-main`, Enforcement **Active**, Target branches **Include default branch**.
+- Rules: **Restrict deletions**, **Block force pushes**, **Require a pull request before merging**.
+- Bypass list: leave **Deploy keys** out. Add only *Repository admin* if you need an emergency bypass.
+
+A deploy key cannot open a pull request, so it can then push only to `reports`. Check it from the VPS:
+`git -C $HOME/meme-agents-reports push origin HEAD:main` must be rejected by the ruleset.
 
 ### Turning on live mode safely
 

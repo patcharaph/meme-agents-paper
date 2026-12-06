@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Host-side watchdog for things the app cannot report itself: container down, unhealthy, or restarting in a loop.
 # Alerts are deduplicated per kind (ALERT_REPEAT_MINUTES, default 30) so a dead service does not page every 5 min.
-# Cron (host):  */5 * * * *  /opt/meme-agents/scripts/watchdog.sh >> /var/log/meme-agents-watchdog.log 2>&1
+# Cron (non-root user in the docker group), see README:
+#   */5 * * * * bash /opt/meme-agents-paper/scripts/watchdog.sh >> $HOME/meme-agents-watchdog.log 2>&1
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 NAME=meme-agents
-STATE_DIR="${STATE_DIR:-/tmp/meme-agents-watchdog}"
+STATE_DIR="${STATE_DIR:-$HOME/.meme-agents-watchdog}"
 REPEAT_MIN="${ALERT_REPEAT_MINUTES:-30}"
 mkdir -p "$STATE_DIR"
 

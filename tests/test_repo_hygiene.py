@@ -53,3 +53,19 @@ def test_no_secret_shaped_strings_in_repo():
             if rx.search(text):
                 hits.append(f"{f.relative_to(ROOT)}: {label}")
     assert not hits, hits
+
+
+def test_scripts_are_executable_in_git():
+    out = subprocess.run(["git", "ls-files", "-s", "scripts"], cwd=ROOT, capture_output=True, text=True,
+                         check=True).stdout
+    modes = {line.split()[-1]: line.split()[0] for line in out.splitlines()}
+    assert modes, "no scripts tracked"
+    assert all(m == "100755" for m in modes.values()), modes
+
+
+def test_readme_cron_uses_bash_and_single_install_path():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    cron = [line for line in text.splitlines() if line.startswith(("55 23", "*/5"))]
+    assert cron and all("bash /opt/meme-agents-paper/scripts/" in line and "$HOME/" in line for line in cron)
+    import re
+    assert not re.search(r"/opt/meme-agents(?!-paper)", text)

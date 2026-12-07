@@ -47,6 +47,7 @@ class Orchestrator:
         self.db, self.cfg, self.scanner, self.gate, self.sizer = db, cfg, scanner, gate, sizer
         self.market = market
         self.shadows: list = []  # shadow.ShadowBook: paper A/B books fed by this loop (set by build_runtime)
+        self.books: list = []  # books.MarketBook: paper books for other asset classes (set by build_runtime)
         self.executor, self.price_feed, self.logger = executor, price_feed, logger
         self.kill_switch, self.notifier = kill_switch, notifier
         self.exit_only = False  # set when live restarts with the wallet over its cap: manage exits, never buy
@@ -213,6 +214,17 @@ class Orchestrator:
         if closed_any:  # realised fees/slippage show up in the equity curve immediately
             eq = self.executor.get_equity()
             self.db.snapshot_equity(self.executor.mode, eq.equity, eq.cash, eq.positions_value)
+
+    def tick_books(self) -> None:
+        """Run each market book once (they throttle themselves). Called from the books thread, never from the
+        main loop, so a slow market-data API can never delay the main bot's exits."""
+        for mb in self.books:
+            try:
+                mb.tick()
+            except SourceError as e:
+                log.info("book %s skipped a round: %s", mb.name, e)
+            except Exception:  # noqa: BLE001 - a book must never break the main bot
+                log.exception("book %s failed", mb.name)
 
     # -- price ticks for replay ----------------------------------------------
     def _watched(self) -> list[dict]:

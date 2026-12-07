@@ -26,7 +26,8 @@ from .scanner.scanner import Scanner
 log = logging.getLogger(__name__)
 
 # a shadow may change trading rules, never the plumbing
-FORBIDDEN_KEYS = {"mode", "market", "live", "alerts", "rate_limits", "shadows", "quote_currency", "scan_interval_s",
+FORBIDDEN_KEYS = {"mode", "market", "live", "alerts", "rate_limits", "shadows", "books", "quote_currency",
+                  "scan_interval_s",
                   "mark_interval_s", "watch_after_close_minutes"}
 SCANNER_FORBIDDEN = {"sources", "chain", "dexscreener_queries"}
 
@@ -46,6 +47,7 @@ def shadow_config(base: RiskConfig, name: str, overrides: dict[str, Any]) -> Ris
     data = _merge(base.model_dump(), overrides)
     data["mode"] = "paper"
     data["shadows"] = {}
+    data["books"] = {}
     return RiskConfig.model_validate(data)
 
 
@@ -109,23 +111,28 @@ class ShadowBook:
 
     # -- reporting ---------------------------------------------------------
     def summary(self) -> dict[str, Any]:
-        closed = self.db.closed_positions(self.mode)
-        wins = sum(1 for p in closed if (p["pnl"] or 0) > 0)
-        eq = self.executor.get_equity()
-        series = [r["equity"] for r in self.db.equity_series(self.mode, limit=100_000)]
-        start = float(self.cfg.starting_equity)
-        return {
-            "name": self.name,
-            "equity": round(eq.equity, 4),
-            "pnl_total": round(eq.equity - start, 4),
-            "pnl_total_pct": round((eq.equity - start) / start * 100, 3) if start else None,
-            "trades": len(closed),
-            "wins": wins,
-            "win_rate": round(wins / len(closed) * 100, 2) if closed else None,
-            "open_positions": len(self.executor.get_positions()),
-            "max_drawdown": round(max_drawdown_pct(series), 3),
-            "exits": _count(p["close_reason"] for p in closed),
-        }
+        return summarize_book(self.name, self.db, self.mode, self.executor, self.cfg)
+
+
+def summarize_book(name: str, db: Database, mode: str, executor: PaperExecutor, cfg: RiskConfig) -> dict[str, Any]:
+    """One dashboard row for a paper book (shadow or market book)."""
+    closed = db.closed_positions(mode)
+    wins = sum(1 for p in closed if (p["pnl"] or 0) > 0)
+    eq = executor.get_equity()
+    series = [r["equity"] for r in db.equity_series(mode, limit=100_000)]
+    start = float(cfg.starting_equity)
+    return {
+        "name": name,
+        "equity": round(eq.equity, 4),
+        "pnl_total": round(eq.equity - start, 4),
+        "pnl_total_pct": round((eq.equity - start) / start * 100, 3) if start else None,
+        "trades": len(closed),
+        "wins": wins,
+        "win_rate": round(wins / len(closed) * 100, 2) if closed else None,
+        "open_positions": len(executor.get_positions()),
+        "max_drawdown": round(max_drawdown_pct(series), 3),
+        "exits": _count(p["close_reason"] for p in closed),
+    }
 
 
 def _count(xs) -> dict[str, int]:

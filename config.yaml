@@ -103,6 +103,17 @@ rate_limits:
   jupiter_per_sec: 0.5         # keyless tier
   cache_ttl_s: 30
 
+# --- shadow portfolios: paper A/B books on the same candidates, always paper (also when mode is live) ---
+# each entry overrides trading rules of this file; compare them on the dashboard. Remove an entry to stop it.
+shadows:
+  old_rules:                   # control: the rules before PR #10/#11 (no SL cooldown, x2 old-pool spikes, no floor)
+    trailing_floor_pct: 0
+    scanner:
+      stop_loss_cooldown_minutes: 0
+      old_pool_min_spike_ratio: 2.0
+  arm25:                       # trailing arms later (+25%) instead of +15%
+    trailing_activate_pct: 25
+
 alerts:
   channels: [log, webhook, line, email]   # endpoints/tokens come from .env
   crash_loop_starts: 3

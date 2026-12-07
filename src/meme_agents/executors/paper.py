@@ -18,20 +18,22 @@ NEW_TOKEN_AGE = timedelta(hours=24)
 class PaperExecutor:
     mode = "paper"
 
-    def __init__(self, db: Database, cfg: RiskConfig):
+    def __init__(self, db: Database, cfg: RiskConfig, mode: str = "paper"):
         self.db = db
         self.cfg = cfg
+        self.mode = mode  # "paper", or "shadow:<name>" for a shadow portfolio (own cash, positions, equity)
         self.currency = cfg.quote_currency
-        if self.db.get("paper:cash") is None:
-            self.db.set("paper:cash", float(cfg.starting_equity))
+        self._cash_key = f"{mode}:cash"
+        if self.db.get(self._cash_key) is None:
+            self.db.set(self._cash_key, float(cfg.starting_equity))
 
     # -- state -----------------------------------------------------------
     @property
     def cash(self) -> float:
-        return float(self.db.get("paper:cash"))
+        return float(self.db.get(self._cash_key))
 
     def _set_cash(self, v: float) -> None:
-        self.db.set("paper:cash", v)
+        self.db.set(self._cash_key, v)
 
     def get_positions(self) -> list[Position]:
         return self.db.open_positions(self.mode)

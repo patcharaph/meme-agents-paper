@@ -230,11 +230,17 @@ class Database:
         rows = self.query("SELECT * FROM trades WHERE id=?", (trade_id,))
         return rows[0] if rows else None
 
-    def recent_trades(self, limit: int = 100) -> list[dict]:
-        return self.query("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))
+    def recent_trades(self, limit: int = 100, mode: str | None = None) -> list[dict]:
+        if mode is None:
+            return self.query("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))
+        return self.query("SELECT * FROM trades WHERE mode=? ORDER BY id DESC LIMIT ?", (mode, limit))
 
-    def last_seen_mint(self, mint: str) -> datetime | None:
-        rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=?", (mint,))
+    def last_seen_mint(self, mint: str, mode: str | None = None) -> datetime | None:
+        if mode is not None:  # shadow portfolios keep their own cooldowns
+            rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=? AND mode=?", (mint, mode))
+            return _parse(rows[0]["ts"]) if rows and rows[0]["ts"] else None
+        rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=? AND mode NOT LIKE 'shadow:%'",
+                          (mint,))
         return _parse(rows[0]["ts"]) if rows and rows[0]["ts"] else None
 
     def last_stop_loss(self, mint: str, mode: str) -> datetime | None:

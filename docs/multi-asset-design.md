@@ -126,3 +126,20 @@ Still open, for later rounds:
 2. **A live venue** for these assets is the owner's decision: an exchange or broker API key (only in `.env`),
    a live executor per venue, and its own hard ceilings in `safety.py`. Options to weigh then: a crypto exchange
    for BTC/ETH, a broker for gold/ETFs, or tokenized versions on Solana through the existing Jupiter executor.
+
+### Update 7 Dec 2026: cbBTC on Solana only
+
+The owner's goal is short-term trading for profit, and the live route would be tokens on Solana through Jupiter.
+So the `gold_etf` and Binance `majors` books were removed from `config.yaml` (their DB history stays; the
+`us_etf` / `crypto_majors` sources remain in code, unused). One book remains:
+
+* `cbbtc` (`market: solana_majors`, `markets/jupiter_majors.py`): signals from Binance BTCUSDT 1h bars (deep
+  reference market), prices from **real Jupiter quotes for cbBTC/USDC**: entries at the USDC->cbBTC quote for the
+  actual trade size, marks and exits at the cbBTC->USDC quote for a position-sized amount. Those quotes already
+  include pool fees and price impact (measured 7 Dec: about 0.01-0.02 % round trip at $100-$1,000), so the paper
+  model only adds the platform fee (0.1 %/side, conservative) and a $0.01 network fee per side.
+* WETH was left out: at $50 its quote already showed 0.11 % price impact.
+
+Decided direction for a later live step (owner approval required, nothing built yet): a **separate wallet**
+for this book (the meme wallet cap and exit-only logic count the whole wallet), trading **against USDC, not SOL**
+(so P/L is BTC only), same codebase and process.

@@ -153,4 +153,8 @@ def build_bar_source(market: str, per_sec: float = 2.0) -> BarSource:
         return BinanceBars(ApiClient(BINANCE_BASE, per_sec, cache_ttl_s=60))
     if market == "us_etf":
         return YahooBars(ApiClient(YAHOO_BASE, min(per_sec, 1.0), cache_ttl_s=60, headers=YAHOO_HEADERS))
-    raise KeyError(f"unknown book market {market!r}; known: crypto_majors, us_etf")
+    if market == "solana_majors":
+        from .jupiter_majors import build_jupiter_majors
+
+        return build_jupiter_majors()
+    raise KeyError(f"unknown book market {market!r}; known: crypto_majors, solana_majors, us_etf")

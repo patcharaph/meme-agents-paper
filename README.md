@@ -227,13 +227,14 @@ Checked on 6 Dec 2026. Free tiers only; no paid key is required.
 | [RugCheck API](https://api.rugcheck.xyz/swagger/index.html) | Per-token risk report (Solana) | [FluxRPC docs](https://fluxrpc.com/docs/rugcheck/getting-started) say 1 req/s keyless, [pricing page](https://rugcheck.xyz/api) says 3/s. **Conflicting**, so the client uses 1/s. Free reports are cached; `refresh`/bulk are paid. |
 | [Jupiter Swap API v2](https://developers.jup.ag/docs/swap) | Live swaps (`/order` → sign → `/execute`) | Keyless 0.5 req/s; free key 1 req/s; `/execute` has its own bucket. |
 | [Binance market data](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints) (`data-api.binance.vision`) | `majors` paper book: BTC/ETH 1h bars and prices | Public, no key. A few calls per minute. |
-| Yahoo Finance chart endpoint (unofficial) | `gold_etf` paper book: GLD/SPY/QQQ 1h bars, prices, NYSE session | No key; not an official API, so it can change or block. A failure skips that round. |
+| [Jupiter quote API](https://dev.jup.ag/docs/swap) (`lite-api.jup.ag/swap/v1/quote`) | `cbbtc` paper book: cbBTC/USDC buy and sell prices for the real trade size | Keyless; the book asks about 2 quotes a minute while holding. |
 
 The client retries with backoff on 429/5xx (honouring `Retry-After` / `x-ratelimit-reset`) and caches GETs for
 30 s. If a source is down, the round is logged and skipped: no data means no trade.
 
-**Other markets (paper books):** `config.yaml → books:` runs BTC/ETH (`majors`) and gold/ETFs (`gold_etf`) as
-separate paper portfolios with a trend strategy on 1h bars, in their own thread. They are always paper. See
+**Other markets (paper books):** `config.yaml → books:` runs cbBTC on Solana (`cbbtc`) as a separate paper
+portfolio with a trend strategy on 1h bars (signals from Binance BTCUSDT, prices from Jupiter quotes), in its own
+thread. It is always paper. See
 [docs/multi-asset-design.md](docs/multi-asset-design.md#round-2-market-books-btceth-gold-etfs).
 
 ## Design decisions

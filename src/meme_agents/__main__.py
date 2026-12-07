@@ -117,7 +117,7 @@ def _review(args, client=None) -> int:
     from .alerts import build_notifier
     from .config import Settings, load_risk_config
     from .db import Database
-    from .review import ask_claude, collect, write_review, yesterday_bangkok
+    from .review import ask_claude, collect, openrouter_client, write_review, yesterday_bangkok
 
     st = Settings()
     cfg = load_risk_config(st.config_path, st)
@@ -127,15 +127,13 @@ def _review(args, client=None) -> int:
         print(json.dumps(data, indent=1, default=str))
         return 0
     if client is None:
-        if st.anthropic_api_key is None:
-            print("ANTHROPIC_API_KEY is not set in .env; nothing sent", file=sys.stderr)
+        if st.openrouter_api_key is None:
+            print("OPENROUTER_API_KEY is not set in .env; nothing sent", file=sys.stderr)
             return 2
-        import anthropic
-
-        client = anthropic.Anthropic(api_key=st.anthropic_api_key.get_secret_value(), timeout=300.0)
+        client = openrouter_client(st.openrouter_api_key.get_secret_value())
     try:
-        text, usage = ask_claude(client, data, st.review_model)
-    except Exception as e:  # noqa: BLE001 - report the failure class; the SDK already retried
+        text, usage = ask_claude(client, data, st.review_model or "anthropic/claude-opus-5.5")
+    except Exception as e:  # noqa: BLE001 - report the failure; ApiClient already retried once
         from .http import redact
 
         print(f"review failed: {type(e).__name__}: {redact(e)}", file=sys.stderr)

@@ -4,13 +4,15 @@
 
 - Collects one Asia/Bangkok day of trades from the SQLite log (main book, shadow books, market books): closed
   positions with entry/exit reasons and P/L, rejection counts, equity, kill switches, and the current rules.
-- Sends that to Claude (claude-opus-5-5 by default) and saves the answer to reports/review-<date>.md;
+- Sends that to Claude Opus 5.5 through OpenRouter (anthropic/claude-opus-5.5 by default) and saves the answer
+  to reports/review-<date>.md;
   --send also delivers it through the alert channels (email/LINE/webhook).
 - It only reads the DB. It never edits config.yaml, never places or closes orders, and its output is not read
   by any agent. Suggestions are hypotheses for the owner to test with shadows / replay.
 
 What is sent: trade data only (symbols, public token addresses, prices, P/L, reasons, rule numbers). Never
-.env values, keys, the wallet address or RPC URLs. ANTHROPIC_API_KEY comes from .env and is never logged.
+.env values, keys, the wallet address or RPC URLs. OPENROUTER_API_KEY comes from .env and is never logged.
+The data passes through OpenRouter to the model provider.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ from typing import Any
 
 from .config import TZ, RiskConfig
 from .db import Database
-from .http import redact
+from .http import ApiClient, SourceError, redact
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "anthropic/claude-opus-5.5"  # OpenRouter id
+OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 MAX_TRADES_PER_BOOK = 150  # keeps the request small (and cheap) on busy days
 
 SYSTEM_PROMPT = """You review one day of an automated trading bot's results for its owner, who reads Thai.
@@ -150,25 +153,35 @@ def _rules(cfg: RiskConfig) -> dict[str, Any]:
     }
 
 
-def ask_claude(client, data: dict[str, Any], model: str = DEFAULT_MODEL) -> tuple[str, dict[str, Any]]:
-    """One request. Returns (markdown, usage info). Raises the SDK's errors to the caller."""
-    resp = client.beta.messages.create(
-        model=model,
-        max_tokens=16000,
-        system=SYSTEM_PROMPT,
-        thinking={"type": "adaptive"},
-        output_config={"effort": "high"},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",  # a safety-classifier decline is retried on a fallback model in the same call
-        messages=[{"role": "user", "content": "Trading data for the day (JSON):\n\n" + json.dumps(data, default=str)}],
-    )
-    usage = {"model": resp.model, "input_tokens": resp.usage.input_tokens, "output_tokens": resp.usage.output_tokens,
-             "stop_reason": resp.stop_reason}
-    if resp.stop_reason == "refusal":
-        cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
-        return f"(Claude declined to write this review; category: {cat})", usage
-    text = "\n".join(b.text for b in resp.content if b.type == "text").strip()
-    if resp.stop_reason == "max_tokens":
+def openrouter_client(api_key: str, transport=None) -> ApiClient:
+    # one retry only: a POST that failed after the model ran could otherwise be billed twice
+    return ApiClient(OPENROUTER_BASE, per_second=1, headers={"Authorization": f"Bearer {api_key}"},
+                     max_retries=1, timeout_s=300, transport=transport)
+
+
+def ask_claude(api: ApiClient, data: dict[str, Any], model: str = DEFAULT_MODEL) -> tuple[str, dict[str, Any]]:
+    """One OpenRouter chat-completions request. Returns (markdown, usage). Raises SourceError on failure."""
+    resp = api.post_json("/chat/completions", {
+        "model": model,
+        "max_tokens": 16000,
+        "reasoning": {"effort": "high"},  # OpenRouter's unified reasoning control
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "Trading data for the day (JSON):\n\n" + json.dumps(data, default=str)},
+        ],
+    })
+    try:
+        choice = resp["choices"][0]
+        text = (choice["message"].get("content") or "").strip()
+    except (KeyError, IndexError, TypeError) as e:
+        raise SourceError(f"openrouter: unexpected response {str(resp)[:200]}") from e
+    u = resp.get("usage") or {}
+    finish = choice.get("finish_reason")
+    usage = {"model": resp.get("model", model), "input_tokens": u.get("prompt_tokens"),
+             "output_tokens": u.get("completion_tokens"), "stop_reason": finish}
+    if finish in ("content_filter", "refusal"):
+        return f"(the model declined to write this review: {finish})", usage
+    if finish == "length":
         text += "\n\n(review cut off at the output limit)"
     return text or "(empty review)", usage
 
@@ -176,7 +189,7 @@ def ask_claude(client, data: dict[str, Any], model: str = DEFAULT_MODEL) -> tupl
 def write_review(text: str, day: date, reports_dir: Path, usage: dict[str, Any]) -> Path:
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / f"review-{day.isoformat()}.md"
-    footer = (f"\n\n---\n_Claude review ({usage.get('model')}), {usage.get('input_tokens')} in / "
+    footer = (f"\n\n---\n_Claude review via OpenRouter ({usage.get('model')}), {usage.get('input_tokens')} in / "
               f"{usage.get('output_tokens')} out tokens. Read-only: it does not change rules or trades._\n")
     path.write_text(f"# Daily review {day.isoformat()} (Asia/Bangkok)\n\n{text}{footer}", encoding="utf-8")
     return path

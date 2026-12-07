@@ -194,9 +194,9 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = Field(default=None, alias="OPENROUTER_API_KEY")
     openrouter_model: str = Field(default="meta-llama/llama-3.1-8b-instruct", alias="OPENROUTER_MODEL")
 
-    # daily Claude review (python -m meme_agents review): report only, never in the trading decision path
-    anthropic_api_key: SecretStr | None = Field(default=None, alias="ANTHROPIC_API_KEY")
-    review_model: str = Field(default="claude-opus-5-5", alias="REVIEW_MODEL")
+    # daily Claude review (python -m meme_agents review) via OpenRouter, reusing OPENROUTER_API_KEY above.
+    # Report only, never in the trading decision path.
+    review_model: str = Field(default="anthropic/claude-opus-5.5", alias="REVIEW_MODEL")
 
     # alerts
     alert_webhook_url: SecretStr | None = Field(default=None, alias="ALERT_WEBHOOK_URL")

@@ -143,10 +143,12 @@ docker compose logs -f --tail=200 bot                   # rotated at 10 MB x 5 f
 0 8 * * * cd /opt/meme-agents-paper && docker compose exec -T bot python -m meme_agents review --send >> $HOME/meme-agents-review.log 2>&1
 ```
 
-**Daily Claude review** (the `review` line above): every morning Claude (`claude-opus-5-5`) reads yesterday's
+**Daily Claude review** (the `review` line above): every morning Claude Opus 5.5 (through OpenRouter,
+`anthropic/claude-opus-5.5`) reads yesterday's
 trades and writes `reports/review-<date>.md` in Thai, then emails it. It is a report only: it never changes
 `config.yaml` or places or closes orders, and no agent reads it. Only trade data is sent (no `.env` values, keys,
-wallet address or RPC URL). Needs `ANTHROPIC_API_KEY` in `.env` (cost about 10k input tokens a day).
+wallet address or RPC URL); it passes through OpenRouter. Needs `OPENROUTER_API_KEY` in `.env` (about 10k
+input tokens a day).
 `python -m meme_agents review --dry-run` prints exactly what would be sent, without calling the API.
 
 ### Deploy key: separate from the wallet key

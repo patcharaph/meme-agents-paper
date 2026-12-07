@@ -32,7 +32,7 @@ kill_switch_close_positions: true  # also exit open positions when it trips
 
 # --- loop timing ---
 scan_interval_s: 60
-mark_interval_s: 20
+mark_interval_s: 10          # price check for SL/TP/trailing; DexScreener tokens endpoint, uncached
 
 # --- paper fill model ---
 # fee = notional * fee_pct/100 + network_fee_quote
@@ -55,6 +55,8 @@ scanner:
   volume_spike_ratio: 2.0      # h1 volume / average hour of last 6h
   require_new_or_spike: true
   candidate_cooldown_minutes: 120
+  stop_loss_cooldown_minutes: 1440   # no re-buy for 24h after a stop loss on that token (0 disables)
+  old_pool_min_spike_ratio: 3.0      # pools older than max_age_minutes need at least this spike
   max_candidates_per_scan: 10
 
 rugcheck:

@@ -1,7 +1,10 @@
+from datetime import timedelta
+
 import httpx
 import pytest
 
 from conftest import FakeSource, load_fixture, make_candidate
+from meme_agents.models import utcnow
 from meme_agents.config import ScannerConfig
 from meme_agents.http import ApiClient, SourceError
 from meme_agents.scanner.base import SourceRegistry, default_registry
@@ -120,3 +123,25 @@ def test_api_client_gives_up_with_source_error():
                   max_retries=2, sleep=lambda s: None)
     with pytest.raises(SourceError):
         c.get_json("/a")
+
+
+def test_old_pool_needs_a_bigger_spike_than_a_new_pool():
+    cfg = ScannerConfig(min_age_minutes=0, max_age_minutes=1440, volume_spike_ratio=2.0, old_pool_min_spike_ratio=3.0)
+    new_small = make_candidate(mint="new", age_min=60, vol_h1=12_000, vol_h6=30_000)  # ratio 2.4, new pool
+    old_small = make_candidate(mint="old", age_min=60 * 24 * 40, vol_h1=12_000, vol_h6=30_000)  # ratio 2.4
+    old_big = make_candidate(mint="big", age_min=60 * 24 * 40, vol_h1=50_000, vol_h6=60_000)  # ratio 5
+    res = Scanner([FakeSource([new_small, old_small, old_big])], cfg).scan()
+    assert {c.mint for c in res.candidates} == {"new", "big"}
+    assert dict((c.mint, w) for c, w in res.filtered)["old"] == "old pool spike x2.4 < x3.0"
+
+
+def test_no_rebuy_after_stop_loss_within_cooldown():
+    c = make_candidate(mint="M")
+    cfg = ScannerConfig(min_age_minutes=0, candidate_cooldown_minutes=120, stop_loss_cooldown_minutes=1440)
+    stopped_3h_ago = lambda m: utcnow() - timedelta(hours=3)  # noqa: E731 - past the normal 120m cooldown
+    res = Scanner([FakeSource([c])], cfg, last_stopped=stopped_3h_ago).scan()
+    assert not res.candidates and "stop-loss cooldown" in res.filtered[0][1]
+    stopped_25h_ago = lambda m: utcnow() - timedelta(hours=25)  # noqa: E731
+    assert Scanner([FakeSource([c])], cfg, last_stopped=stopped_25h_ago).scan().candidates
+    cfg.stop_loss_cooldown_minutes = 0  # disabled
+    assert Scanner([FakeSource([c])], cfg, last_stopped=stopped_3h_ago).scan().candidates

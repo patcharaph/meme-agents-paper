@@ -162,7 +162,8 @@ def build_runtime(
 
     holder: dict = {}
     held = lambda mint: mint in holder["orch"].held_mints()  # noqa: E731
-    scanner = Scanner(market.sources, cfg.scanner, last_seen=db.last_seen_mint, is_held=held)
+    scanner = Scanner(market.sources, cfg.scanner, last_seen=db.last_seen_mint, is_held=held,
+                      last_stopped=lambda mint: db.last_stop_loss(mint, mode))
     sizer = Sizer(
         max_position_pct=effective_max_position_pct(cfg),
         max_open_positions=cfg.max_open_positions,

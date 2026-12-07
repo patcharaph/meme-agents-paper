@@ -97,6 +97,7 @@ class AlertsConfig(_Strict):
 
 class RiskConfig(_Strict):
     mode: Literal["paper", "live"] = "paper"
+    market: str = "meme_solana"  # which markets.MarketAdapter to run; see docs/multi-asset-design.md
     quote_currency: str = "USD"
     starting_equity: float = 1000.0  # DEMO number for paper mode
     max_position_pct: float | None = 5

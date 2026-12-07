@@ -59,7 +59,8 @@ class TradeLogger:
 
     # -- pipeline stages -------------------------------------------------
     def candidate(self, c: Candidate) -> int:
-        trade_id = self.db.create_trade(self.mode, c.mint, c.symbol, c.pair, c.source, c.summary())
+        trade_id = self.db.create_trade(self.mode, c.mint, c.symbol, c.pair, c.source, c.summary(),
+                                        asset_class=c.asset_class, venue=c.chain)
         self._event("scanner", "candidate", {
             "symbol": c.symbol, "mint": c.mint, "source": c.source, "signals": c.signals,
             "liquidity_usd": c.liquidity_usd, "volume_h1": c.volume_usd.get("h1", 0.0),

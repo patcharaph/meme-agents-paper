@@ -52,6 +52,7 @@ flowchart LR
 | --- | --- |
 | `src/meme_agents/scanner/` | `ScannerSource` protocol, registry, GeckoTerminal + DexScreener adapters, Scanner agent |
 | `src/meme_agents/agents/` | Rug Check and Sizer agents |
+| `src/meme_agents/markets/` | Market adapters (sources, price feed, entry gate, hours); `meme_solana` is the first. See [docs/multi-asset-design.md](docs/multi-asset-design.md) |
 | `src/meme_agents/executors/` | `Executor` interface, `PaperExecutor`, `LiveExecutor`, Jupiter + RPC clients |
 | `src/meme_agents/orchestrator.py` | Fixed-order pipeline: scan/open and mark/exit loops |
 | `src/meme_agents/risk.py` | SL / TP / trailing stop / timeout, daily kill switch |

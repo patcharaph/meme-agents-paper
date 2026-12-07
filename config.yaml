@@ -2,6 +2,7 @@
 # Every value here is read at start-up; changing rules never requires touching pipeline code. See SPEC.md.
 
 mode: paper                 # paper (default) | live. MODE env overrides. Live also needs LIVE_CONFIRM=yes in .env.
+market: meme_solana         # market adapter (src/meme_agents/markets). New markets are paper-only until approved.
 
 # --- paper portfolio (DEMO numbers) ---
 quote_currency: USD

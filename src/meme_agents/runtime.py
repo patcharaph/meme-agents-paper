@@ -8,23 +8,22 @@ import time
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from .agents.rugcheck import RUGCHECK_BASE, RugCheckAgent, RugCheckClient
+from .agents.rugcheck import RugCheckClient
 from .agents.sizer import Sizer
 from .alerts import MultiNotifier, Notifier, build_notifier
-from .config import RiskConfig, Settings, effective_max_position_pct, effective_rugcheck, load_risk_config
+from .config import RiskConfig, Settings, effective_max_position_pct, load_risk_config
 from .db import Database
 from .executors.base import Executor
 from .executors.paper import PaperExecutor
 from .http import ApiClient
+from .markets.base import MarketAdapter, MarketRegistry, default_markets
 from .models import utcnow
 from .orchestrator import Orchestrator, PriceFeed
 from .reasons import MockReasonWriter, OpenRouterReasonWriter, ReasonWriter
 from .reports import build_summary, write_summary
 from .risk import KillSwitch, bangkok_date
 from .safety import LiveLimits, check_live_startup
-from .scanner.base import SourceRegistry, default_registry
-from .scanner.dexscreener import DEXSCREENER_BASE, DexScreenerPriceFeed
-from .scanner.geckoterminal import GECKO_BASE, GECKO_HEADERS
+from .scanner.base import SourceRegistry
 from .scanner.scanner import Scanner
 from .trade_logger import TradeLogger
 
@@ -42,6 +41,7 @@ class Runtime:
     notifier: Notifier
     logger: TradeLogger
     live_limits: LiveLimits | None = None
+    market: MarketAdapter | None = None
     stop_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     heartbeat: float | None = None  # monotonic time of the last completed worker loop
@@ -115,14 +115,17 @@ def build_runtime(
     notifier: Notifier | None = None,
     live_balance_sol=None,
     live_sol_usd=None,
+    markets: MarketRegistry | None = None,
 ) -> Runtime:
     settings = settings or Settings()
     cfg = cfg or load_risk_config(settings.config_path, settings)
     rl = cfg.rate_limits
 
     live_limits: LiveLimits | None = None
-    dex_client = ApiClient(DEXSCREENER_BASE, rl.dexscreener_per_min / 60, cache_ttl_s=rl.cache_ttl_s)
-    feed = price_feed or DexScreenerPriceFeed(dex_client, cfg.scanner.chain)
+    # everything asset-specific (sources, price feed, entry gate, market hours) comes from the adapter
+    market = (markets or default_markets()).build(
+        cfg.market, cfg=cfg, registry=registry, price_feed=price_feed, rugcheck_client=rugcheck_client)
+    feed = market.price_feed
 
     if cfg.mode == "live":
         # the gate runs BEFORE any wallet object or executor exists
@@ -157,16 +160,9 @@ def build_runtime(
     if mode == "live" and db.get("live:starting_equity") is None and live_limits:
         db.set("live:starting_equity", live_limits.wallet_sol)
 
-    gecko = ApiClient(GECKO_BASE, rl.geckoterminal_per_min / 60, cache_ttl_s=rl.cache_ttl_s, headers=GECKO_HEADERS)
-    sources = (registry or default_registry()).build(
-        cfg.scanner.sources, gecko=gecko, dexscreener=dex_client, chain=cfg.scanner.chain,
-        dexscreener_queries=cfg.scanner.dexscreener_queries,
-    )
     holder: dict = {}
     held = lambda mint: mint in holder["orch"].held_mints()  # noqa: E731
-    scanner = Scanner(sources, cfg.scanner, last_seen=db.last_seen_mint, is_held=held)
-    rug = RugCheckAgent(rugcheck_client or RugCheckClient(ApiClient(RUGCHECK_BASE, rl.rugcheck_per_sec,
-                                                                    cache_ttl_s=300)), effective_rugcheck(cfg))
+    scanner = Scanner(market.sources, cfg.scanner, last_seen=db.last_seen_mint, is_held=held)
     sizer = Sizer(
         max_position_pct=effective_max_position_pct(cfg),
         max_open_positions=cfg.max_open_positions,
@@ -182,10 +178,10 @@ def build_runtime(
 
     kill = KillSwitch(db, mode, cfg.daily_loss_kill_switch_pct, cfg.total_loss_kill_switch_pct, starting_equity)
     logger = TradeLogger(db, make_reason_writer(settings), mode, executor.currency)
-    orch = Orchestrator(db, cfg, scanner, rug, sizer, executor, feed, logger, kill, notifier)
+    orch = Orchestrator(db, cfg, scanner, market.gate, sizer, executor, feed, logger, kill, notifier, market=market)
     orch.exit_only = bool(live_limits and live_limits.exit_only)
     holder["orch"] = orch
-    return Runtime(settings, cfg, db, executor, orch, kill, notifier, logger, live_limits)
+    return Runtime(settings, cfg, db, executor, orch, kill, notifier, logger, live_limits, market)
 
 
 def on_process_start(rt: Runtime) -> None:

@@ -20,6 +20,9 @@ HARD_MAX_SLIPPAGE_PCT = 5.0
 HARD_MAX_EXIT_SLIPPAGE_PCT = 25.0
 HARD_MAX_OPEN_POSITIONS = 3
 THB_PER_USD_RANGE = (25.0, 60.0)  # sanity band for the manual FX rate
+# Markets the owner has approved for live trading. Every new market adapter runs paper-only until the owner
+# approves it in writing and it is added here (a code change, reviewed like the ceilings above).
+LIVE_APPROVED_MARKETS = frozenset({"meme_solana"})
 
 
 class LiveStartRefused(RuntimeError):
@@ -42,6 +45,9 @@ def static_live_problems(settings: Settings, cfg: RiskConfig) -> list[str]:
     p: list[str] = []
     if (settings.live_confirm or "").strip().lower() != "yes":
         p.append("LIVE_CONFIRM=yes is not set in the environment (.env on the VPS)")
+    if cfg.market not in LIVE_APPROVED_MARKETS:
+        p.append(f"market {cfg.market!r} is paper-only: not in safety.LIVE_APPROVED_MARKETS "
+                 f"{sorted(LIVE_APPROVED_MARKETS)} (needs the owner's written approval)")
     lv = cfg.live
     if lv.max_wallet_thb is None and lv.max_wallet_sol is None:
         p.append("wallet cap missing: set MAX_WALLET_THB (or MAX_WALLET_SOL)")

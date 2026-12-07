@@ -47,6 +47,7 @@ class Candidate:
     pool_created_at: datetime | None = None
     price_native: float | None = None  # price in the pair's quote token (SOL for SOL pairs)
     signals: list[str] = field(default_factory=list)
+    asset_class: str = "crypto_meme"  # set by the market adapter's sources; stored on the trade and position
 
     def age_minutes(self, now: datetime | None = None) -> float | None:
         if self.pool_created_at is None:

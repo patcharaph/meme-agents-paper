@@ -1,6 +1,6 @@
 """Small orchestrator that walks the pipeline in a fixed order. No LLM anywhere in the decision path.
 
-scan_once():   Scanner -> Rug Check -> Sizer -> Executor.open -> Logger
+scan_once():   Scanner -> entry gate (meme coins: Rug Check) -> Sizer -> Executor.open -> Logger
 manage_once(): price feed -> Executor.mark_to_market -> kill switch -> exits -> Executor.close -> Logger
 """
 
@@ -10,13 +10,13 @@ import logging
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from .agents.rugcheck import RugCheckAgent
 from .agents.sizer import Sizer
 from .alerts import Notifier
 from .config import RiskConfig
 from .db import Database
 from .executors.base import Executor
 from .http import SourceError
+from .markets.base import EntryGate, MarketAdapter
 from .models import CloseReason, Quote, TradeIntent, utcnow
 from .risk import KillSwitch, evaluate_exit
 from .scanner.scanner import Scanner
@@ -35,18 +35,25 @@ class Orchestrator:
         db: Database,
         cfg: RiskConfig,
         scanner: Scanner,
-        rug: RugCheckAgent,
+        gate: EntryGate,
         sizer: Sizer,
         executor: Executor,
         price_feed: PriceFeed,
         logger: TradeLogger,
         kill_switch: KillSwitch,
         notifier: Notifier,
+        market: MarketAdapter | None = None,
     ):
-        self.db, self.cfg, self.scanner, self.rug, self.sizer = db, cfg, scanner, rug, sizer
+        self.db, self.cfg, self.scanner, self.gate, self.sizer = db, cfg, scanner, gate, sizer
+        self.market = market
         self.executor, self.price_feed, self.logger = executor, price_feed, logger
         self.kill_switch, self.notifier = kill_switch, notifier
         self.exit_only = False  # set when live restarts with the wallet over its cap: manage exits, never buy
+
+    @property
+    def rug(self) -> EntryGate:
+        """Back-compat name: for the meme_solana market the entry gate is the Rug Check agent."""
+        return self.gate
 
     def _pending(self) -> list[dict]:
         fn = getattr(self.executor, "pending_positions", None)
@@ -67,6 +74,9 @@ class Orchestrator:
         if self.exit_only:
             self.logger.info("orchestrator", "skip", "exit-only mode (wallet over cap): scan skipped")
             return
+        if self.market is not None and not self.market.is_open():
+            self.logger.info("orchestrator", "skip", f"market {self.market.name} closed: scan skipped")
+            return
         res = self.scanner.scan()
         for name, err in res.source_errors.items():
             self.logger.error("scanner", f"source {name} unavailable, skipped this round: {err}")
@@ -80,7 +90,7 @@ class Orchestrator:
     def _process_candidate(self, c) -> None:
         trade_id = self.logger.candidate(c)
         try:
-            verdict = self.rug.check(c)
+            verdict = self.gate.check(c)
         except SourceError as e:
             # no report -> no trade
             self.logger.failed(trade_id, "rug_check", c, f"RugCheck unavailable, not trading without a report: {e}")

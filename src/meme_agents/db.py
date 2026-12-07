@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS trades (
     size_quote REAL,
     reject_reason TEXT,
     close_reason TEXT,
-    reason_text TEXT
+    reason_text TEXT,
+    asset_class TEXT NOT NULL DEFAULT 'crypto_meme',
+    venue TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_trades_mint ON trades(mint);
 
@@ -54,7 +56,8 @@ CREATE TABLE IF NOT EXISTS positions (
     exit_price REAL,
     proceeds REAL,
     pnl REAL,
-    close_reason TEXT
+    close_reason TEXT,
+    asset_class TEXT NOT NULL DEFAULT 'crypto_meme'
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -141,6 +144,15 @@ class Database:
                          ("pending_expected", "REAL")):
             if col not in cols:
                 self._conn.execute(f"ALTER TABLE positions ADD COLUMN {col} {typ}")
+        # multi-asset: rows written before adapters existed are all Solana meme coins
+        if "asset_class" not in cols:
+            self._conn.execute("ALTER TABLE positions ADD COLUMN asset_class TEXT NOT NULL DEFAULT 'crypto_meme'")
+        tcols = {r[1] for r in self._conn.execute("PRAGMA table_info(trades)").fetchall()}
+        if "asset_class" not in tcols:
+            self._conn.execute("ALTER TABLE trades ADD COLUMN asset_class TEXT NOT NULL DEFAULT 'crypto_meme'")
+        if "venue" not in tcols:
+            self._conn.execute("ALTER TABLE trades ADD COLUMN venue TEXT")
+            self._conn.execute("UPDATE trades SET venue='solana' WHERE venue IS NULL")
 
     # -- low level -------------------------------------------------------
     def execute(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
@@ -186,12 +198,13 @@ class Database:
         return self.query("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
 
     # -- trades ----------------------------------------------------------
-    def create_trade(self, mode: str, mint: str, symbol: str, pair: str, source: str, candidate: dict) -> int:
+    def create_trade(self, mode: str, mint: str, symbol: str, pair: str, source: str, candidate: dict,
+                     asset_class: str = "crypto_meme", venue: str | None = None) -> int:
         now = _iso(utcnow())
         cur = self.execute(
-            "INSERT INTO trades(mode,mint,symbol,pair,source,state,created_at,updated_at,candidate_json)"
-            " VALUES(?,?,?,?,?,'CANDIDATE',?,?,?)",
-            (mode, mint, symbol, pair, source, now, now, json.dumps(candidate, default=str)),
+            "INSERT INTO trades(mode,mint,symbol,pair,source,state,created_at,updated_at,candidate_json,"
+            "asset_class,venue) VALUES(?,?,?,?,?,'CANDIDATE',?,?,?,?,?)",
+            (mode, mint, symbol, pair, source, now, now, json.dumps(candidate, default=str), asset_class, venue),
         )
         return int(cur.lastrowid)
 
@@ -221,11 +234,12 @@ class Database:
     ) -> int:
         cur = self.execute(
             "INSERT INTO positions(trade_id,mode,mint,symbol,pair,qty,entry_price,cost,opened_at,high_water,"
-            "last_price,liquidity_usd,status,pending_signature,pending_since,pending_reason)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "last_price,liquidity_usd,status,pending_signature,pending_since,pending_reason,asset_class)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+            "COALESCE((SELECT asset_class FROM trades WHERE id=?),'crypto_meme'))",  # inherits the trade's class
             (trade_id, mode, mint, symbol, pair, qty, entry_price, cost, _iso(utcnow()), entry_price, entry_price,
              liquidity_usd, status, pending_signature, _iso(utcnow()) if pending_signature else None,
-             pending_reason),
+             pending_reason, trade_id),
         )
         return int(cur.lastrowid)
 

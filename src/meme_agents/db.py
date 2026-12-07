@@ -326,6 +326,23 @@ class Database:
         )
         return list(reversed(rows))
 
+    def equity_series_sampled(self, mode: str, max_points: int = 800) -> list[dict]:
+        """Whole history, thinned to about max_points evenly spaced snapshots (always keeps the latest)."""
+        return self.query(
+            "SELECT ts, equity FROM (SELECT id, ts, equity, ROW_NUMBER() OVER (ORDER BY id) AS rn,"
+            " COUNT(*) OVER () AS n FROM equity_snapshots WHERE mode=?)"
+            " WHERE (rn - 1) % MAX(1, n / ?) = 0 OR rn = n ORDER BY id",
+            (mode, max(1, int(max_points))),
+        )
+
+    def daily_last_equity(self, mode: str) -> list[dict]:
+        """Last equity snapshot of each Asia/Bangkok day (UTC+7, no DST), oldest first."""
+        return self.query(
+            "SELECT date(ts, '+7 hours') AS date, equity FROM equity_snapshots WHERE id IN"
+            " (SELECT MAX(id) FROM equity_snapshots WHERE mode=? GROUP BY date(ts, '+7 hours')) ORDER BY id",
+            (mode,),
+        )
+
     # -- process starts (crash-loop detection) ---------------------------
     def record_start(self, mode: str) -> None:
         self.execute("INSERT INTO process_starts(ts,mode) VALUES(?,?)", (_iso(utcnow()), mode))

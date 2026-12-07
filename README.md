@@ -123,7 +123,10 @@ docker compose logs -f --tail=200 bot                   # rotated at 10 MB x 5 f
 ```
 
 - **Dashboard** (bound to localhost): from your laptop, `ssh -L 8000:127.0.0.1:8000 meme@<vps-ip>` (or `root@`),
-  then open http://127.0.0.1:8000.
+  then open http://127.0.0.1:8000. Read-only: portfolio value and P/L (quote currency, % and approx. THB at
+  `live.thb_per_usd`), trade stats, equity curve, daily P/L, open positions with SL/TP/trailing levels,
+  filterable/sortable trade history with entry/exit reasons, and agent status. Light/dark, phone-friendly,
+  auto-refresh.
 - **Update the code:** `cd /opt/meme-agents-paper && git pull && docker compose up -d --build`.
 
 **Cron** (as `meme`: `crontab -e`). Logs and state go under `$HOME`, so no root is needed:

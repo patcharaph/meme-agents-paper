@@ -56,7 +56,9 @@ def test_replay_baseline_matches_reality_and_variant_differs(settings, cfg, db, 
     db.execute("DELETE FROM price_ticks WHERE position_id=?", (pid,))
     e = row["entry_price"]
     # recorded path: up 30% (trailing arms), back down to stop out at -20% from entry
-    _path(db, pid, [e * 1.10, e * 1.30, e * 1.12, e * 0.80], start=datetime.fromisoformat(row["opened_at"]))
+    opened = datetime.fromisoformat(row["opened_at"])
+    _path(db, pid, [e * 1.10, e * 1.30, e * 1.12, e * 0.80], start=opened)
+    db.execute("UPDATE positions SET closed_at=? WHERE id=?", ((opened + timedelta(minutes=1)).isoformat(), pid))
     base = RiskConfig.model_validate(cfg.model_dump())
     name, wide = parse_variant("no_trail:trailing_stop_pct=off", base)
     results, skipped = run(db, "paper", {"current": base, name: wide})
@@ -96,3 +98,14 @@ def test_replay_cli_is_read_only(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "current" in out and "wide" in out
     assert main(["replay", "-v", "x:max_position_pct=50"]) == 2
+
+
+def test_replay_skips_positions_closed_before_tick_recording(db, cfg):
+    db.execute("INSERT INTO trades(id,mode,mint,state,created_at,updated_at) VALUES(1,'paper','X','CLOSED','t','t')")
+    opened, closed = utcnow() - timedelta(minutes=30), utcnow() - timedelta(minutes=20)
+    db.execute("INSERT INTO positions(id,trade_id,mode,mint,symbol,pair,qty,entry_price,cost,opened_at,high_water,"
+               "last_price,status,closed_at,pnl) VALUES(1,1,'paper','X','X','p',10,1.0,10,?,1,1,'closed',?,0)",
+               (opened.isoformat(), closed.isoformat()))
+    _path(db, 1, [1.2, 1.3, 1.1], start=closed)  # only post-close prices (recorded after a deploy)
+    (vr,), skipped = run(db, "paper", {"current": cfg})
+    assert vr.n == 0 and skipped == 1

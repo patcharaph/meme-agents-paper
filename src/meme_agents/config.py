@@ -58,8 +58,12 @@ class RugCheckConfig(_Strict):
 class PaperFillConfig(_Strict):
     """Paper fill model. slippage_pct = base_slippage_pct + impact_multiplier * size / (liquidity/2) * 100."""
 
-    fee_pct: float = 0.25  # DEX/aggregator fee per side, % of notional
+    fee_pct: float = 0.25  # pool (LP) fee per side, % of notional
     network_fee_quote: float = 0.01  # flat per-trade network/priority fee in quote currency
+    # live-cost realism (defaults 0 = old model; config.yaml sets values measured against live, see SPEC):
+    platform_fee_pct: float = 0  # Jupiter /order fee per side for most tokens
+    platform_fee_pct_new_token: float = 0  # same, for tokens whose pool is < 24h old (Jupiter: token age)
+    network_fee_pct: float = 0  # priority + signature fees per side as % of a typical live trade size
     base_slippage_pct: float = 0.3
     impact_multiplier: float = 1.0
 
@@ -75,7 +79,12 @@ class LiveConfig(_Strict):
     auto_topup_enabled: bool = False  # must stay false; there is no top-up code at all
     sol_fee_reserve: float = 0.02  # SOL kept back for fees/rent, never sized into trades
     jupiter_base_url: str = "https://api.jup.ag/swap/v2"
-    priority_fee_lamports: int | None = None  # None = let Jupiter pick (documented default)
+    priority_fee_lamports: int | None = None  # exact fee; None = Jupiter picks, bounded by the caps below
+    # caps on Jupiter's automatic priority fee (+ tips), lamports per swap: sent as priorityFeeLamports with
+    # broadcastFeeType=maxCap, and any order quoting more is refused. Exits get more room: a stuck stop is worse.
+    max_priority_fee_lamports_entry: int = 100_000
+    max_priority_fee_lamports_exit: int = 1_000_000
+    close_token_accounts: bool = True  # close the emptied token account after a full sell (rent back to wallet)
     max_attempts: int = 3  # re-quote + re-sign + execute attempts (only after the previous tx provably expired)
     simulate_before_send: bool = True  # simulateTransaction on our RPC before /execute
     blockhash_expiry_s: float = 90  # fallback when the order has no lastValidBlockHeight

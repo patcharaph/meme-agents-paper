@@ -36,11 +36,15 @@ scan_interval_s: 60
 mark_interval_s: 10          # price check for SL/TP/trailing; DexScreener tokens endpoint, uncached
 
 # --- paper fill model ---
-# fee = notional * fee_pct/100 + network_fee_quote
+# fee = notional * (fee_pct + platform fee + network_fee_pct)/100 + network_fee_quote   (per side)
 # slippage_pct = base_slippage_pct + impact_multiplier * size / (liquidity_usd / 2) * 100
 paper:
-  fee_pct: 0.25
+  fee_pct: 0.25                    # pool (LP) fee per side
   network_fee_quote: 0.01
+  # live-cost realism (Jupiter Swap V2 /order fee table + priority fees at ~150 THB live trades):
+  platform_fee_pct: 0.1            # Jupiter platform fee per side, most tokens (10 bps)
+  platform_fee_pct_new_token: 0.5  # tokens < 24h old (50 bps)
+  network_fee_pct: 0.3             # priority + signature fees per side as % of a ~0.07 SOL live trade
   base_slippage_pct: 0.3
   impact_multiplier: 1.0
 
@@ -82,7 +86,10 @@ live:
   auto_topup_enabled: false    # must stay false
   sol_fee_reserve: 0.02        # SOL never sized into trades (fees, rent)
   jupiter_base_url: https://api.jup.ag/swap/v2
-  priority_fee_lamports: null  # null = Jupiter sets it automatically
+  priority_fee_lamports: null  # null = Jupiter sets it automatically, bounded by the caps below
+  max_priority_fee_lamports_entry: 100000    # 0.0001 SOL per buy
+  max_priority_fee_lamports_exit: 1000000    # 0.001 SOL per sell: stops must land even when busy
+  close_token_accounts: true   # reclaim ~0.002 SOL rent after each full sell
   max_attempts: 3              # new orders only after the previous signature provably expired
   simulate_before_send: true   # simulateTransaction on our RPC first; failure = not sent
   blockhash_expiry_s: 90       # fallback expiry when the order has no lastValidBlockHeight

@@ -131,3 +131,13 @@ def test_mark_to_market_tracks_high_water(db, cfg):
     ex.mark_to_market({"MintAAA": Quote(mint="MintAAA", price_usd=1.2, liquidity_usd=100_000)})
     p = ex.get_positions()[0]
     assert p.high_water == 1.5 and p.last_price == 1.2
+
+
+def test_paper_fees_model_live_costs_by_token_age(db, cfg):
+    cfg.paper.fee_pct, cfg.paper.network_fee_quote = 0.25, 0.0
+    cfg.paper.platform_fee_pct, cfg.paper.platform_fee_pct_new_token, cfg.paper.network_fee_pct = 0.1, 0.5, 0.3
+    ex = PaperExecutor(db, cfg)
+    new = ex.open(intent(make_candidate(mint="N", price=1.0, age_min=60), 50))
+    old = ex.open(intent(make_candidate(mint="O", price=1.0, age_min=60 * 24 * 10), 50))
+    assert new.fee == pytest.approx(50 * (0.25 + 0.5 + 0.3) / 100)
+    assert old.fee == pytest.approx(50 * (0.25 + 0.1 + 0.3) / 100)

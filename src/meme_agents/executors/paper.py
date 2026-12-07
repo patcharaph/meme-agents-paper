@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta
+
 from ..config import RiskConfig
 from ..db import Database
-from ..models import Candidate, Fill, Position, Quote, TradeIntent
+from ..models import Candidate, Fill, Position, Quote, TradeIntent, utcnow
 from .base import EquityView, slippage_estimate_pct
+
+
+# Jupiter charges its higher platform fee on tokens younger than 24h; pool age stands in for token age here
+NEW_TOKEN_AGE = timedelta(hours=24)
 
 
 class PaperExecutor:
@@ -47,8 +54,18 @@ class PaperExecutor:
         pc = self.cfg.paper
         return slippage_estimate_pct(notional, liquidity, pc.base_slippage_pct, pc.impact_multiplier)
 
-    def _fee(self, notional: float) -> float:
-        return notional * self.cfg.paper.fee_pct / 100 + self.cfg.paper.network_fee_quote
+    def _fee(self, notional: float, new_token: bool = False) -> float:
+        pc = self.cfg.paper
+        platform = pc.platform_fee_pct_new_token if new_token else pc.platform_fee_pct
+        return notional * (pc.fee_pct + platform + pc.network_fee_pct) / 100 + pc.network_fee_quote
+
+    def _new_token_at_close(self, trade_id: int) -> bool:
+        t = self.db.trade(trade_id)
+        try:
+            created = json.loads(t["candidate_json"]).get("pool_created_at") if t else None
+        except (TypeError, ValueError):
+            created = None
+        return bool(created) and (utcnow() - datetime.fromisoformat(created)) < NEW_TOKEN_AGE
 
     # -- orders ----------------------------------------------------------
     def open(self, intent: TradeIntent) -> Fill:
@@ -68,7 +85,8 @@ class PaperExecutor:
             base.error = f"estimated slippage {slip:.2f}% > cap {self.cfg.max_slippage_pct}%"
             base.extra["rejected"] = True
             return base
-        fee = self._fee(size)
+        age = c.age_minutes()
+        fee = self._fee(size, new_token=age is not None and age < NEW_TOKEN_AGE.total_seconds() / 60)
         notional = size - fee
         fill_price = ref * (1 + slip / 100)
         qty = notional / fill_price
@@ -95,7 +113,7 @@ class PaperExecutor:
             return fill
         fill_price = ref * (1 - slip / 100)
         gross = pos.qty * fill_price
-        fee = self._fee(gross)
+        fee = self._fee(gross, new_token=self._new_token_at_close(pos.trade_id))
         proceeds = gross - fee
         pnl = proceeds - pos.cost
         self._set_cash(self.cash + proceeds)

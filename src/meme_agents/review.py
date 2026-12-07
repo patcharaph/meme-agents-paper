@@ -55,6 +55,10 @@ Write the review in Thai, in Markdown, at most about 600 words, with these secti
      already be testing the idea; say so instead of proposing it again.
 5. ข้อควรระวัง: anything that looks wrong (data gaps, a kill switch, unusual losses).
 
+Books whose data has "side": "short" are PAPER SHORTS: their stored entry/exit/last prices are MIRROR prices
+(2 x entry - real price - borrow fee), so a falling market shows as a rising mirror price. Their P/L is correct
+as stated; real prices are in the trade's signal facts (real_entry_price). Read them as shorts, not as longs.
+
 Rules change over time. rules_history lists when each rule set took effect (recorded at each bot start
 since recording began). Judge every trade by the rules in force when it was OPENED. A trade opened before the
 first rules_history entry ran under unknown, possibly older rules: never call it a bug or a mismatch with the
@@ -114,6 +118,7 @@ def collect(db: Database, cfg: RiskConfig, day: date, main_mode: str) -> dict[st
                             (mode, _utc(start), _utc(end)))
         wins = sum(1 for t in trades if t["pnl"] > 0)
         books[mode] = {
+            "side": (cfg.books.get(mode[5:], {}) or {}).get("side", "long") if mode.startswith("book:") else "long",
             "closed_trades": len(closed),
             "trades_shown": len(trades),
             "wins": wins,

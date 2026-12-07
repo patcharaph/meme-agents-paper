@@ -139,6 +139,26 @@ books:
       # so only what a quote leaves out is added: platform fee (conservative 0.1%/side) + priority/signature fee.
       paper: {fee_pct: 0, network_fee_quote: 0.01, platform_fee_pct: 0.1, platform_fee_pct_new_token: 0.1,
               network_fee_pct: 0, base_slippage_pct: 0.02, impact_multiplier: 0}
+  cbbtc_short:                 # PAPER SHORT of cbBTC (perp-style), mirror of the long book's signal:
+    market: solana_majors      # EMA20 < EMA50, close < EMA50, close <= 24-bar low; exit: close back above EMA50
+    symbols: [cbBTC]
+    side: short
+    borrow_fee_pct_per_hour: 0.005   # ESTIMATE of perp borrow/funding (~0.12%/day), not measured
+    rules:
+      starting_equity: 1000
+      max_position_pct: 30       # 1x: margin = position size, no leverage
+      max_open_positions: 1
+      stop_loss_pct: 4
+      take_profit_pct: 0
+      trailing_stop_pct: 5
+      trailing_activate_pct: 4
+      trailing_floor_pct: 1
+      max_hold_minutes: 10080
+      daily_loss_kill_switch_pct: 10
+      total_loss_kill_switch_pct: 25
+      # ESTIMATE of perp open/close fee (0.06%/side) + network; price from Jupiter sell (open) / buy (cover) quotes
+      paper: {fee_pct: 0, network_fee_quote: 0.01, platform_fee_pct: 0.06, platform_fee_pct_new_token: 0.06,
+              network_fee_pct: 0, base_slippage_pct: 0.02, impact_multiplier: 0}
 
 alerts:
   channels: [log, webhook, line, email]   # endpoints/tokens come from .env

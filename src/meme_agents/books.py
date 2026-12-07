@@ -119,16 +119,21 @@ class MarketBook:
         return utcnow() - last < timedelta(minutes=self.spec.reentry_cooldown_minutes)
 
     def _enter(self, sym: str, facts: dict) -> None:
-        quote = self.data.quotes([sym]).get(sym)
-        if quote is None:
-            return
+        eq = self.executor.get_equity()
+        d = self.sizer.size(eq.equity, eq.cash, len(self.executor.get_positions()))
+        buy_price = getattr(self.data, "buy_price", None)
+        if d.ok and buy_price is not None:  # a venue that quotes the real route for this size (e.g. Jupiter)
+            price, liq = buy_price(sym, d.size_quote), 1e12
+        else:
+            quote = self.data.quotes([sym]).get(sym)
+            if quote is None:
+                return
+            price, liq = quote.price_usd, quote.liquidity_usd
         c = Candidate(chain=self.data.venue, mint=sym, pair=sym, symbol=self.data.display(sym), source=self.mode,
-                      price_usd=quote.price_usd, liquidity_usd=quote.liquidity_usd, signals=["trend_breakout"],
+                      price_usd=price, liquidity_usd=liq, signals=["trend_breakout"],
                       asset_class=self.data.asset_class(sym))
         trade_id = self.db.create_trade(self.mode, sym, c.symbol, sym, self.mode, {**c.summary(), "signal": facts},
                                         asset_class=c.asset_class, venue=c.chain)
-        eq = self.executor.get_equity()
-        d = self.sizer.size(eq.equity, eq.cash, len(self.executor.get_positions()))
         if not d.ok:
             self.db.update_trade(trade_id, state=TradeState.REJECTED, reject_reason=d.reason)
             return

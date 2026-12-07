@@ -198,3 +198,74 @@ def test_yahoo_bars_skip_gaps_and_use_session_hours():
     bad = YahooBars(_client(lambda req: httpx.Response(200, json={"chart": {"result": None}})))
     with pytest.raises(SourceError):
         bad.bars("GLD", "1h", 5)
+
+
+# -- cbBTC on Solana via Jupiter quotes ---------------------------------------
+from meme_agents.markets.jupiter_majors import TOKENS, USDC_MINT, JupiterMajors  # noqa: E402
+
+CB = TOKENS["cbBTC"].mint
+
+
+def jupiter_mock(buy_px=50_000.0, sell_px=49_900.0, fail=False):
+    """USDC->cbBTC at buy_px, cbBTC->USDC at sell_px (USDC per BTC)."""
+    seen = []
+
+    def handler(req):
+        if fail:
+            return httpx.Response(400, json={"error": "no route"})
+        q = dict(req.url.params)
+        seen.append(q)
+        amt = int(q["amount"])
+        if q["inputMint"] == USDC_MINT and q["outputMint"] == CB:
+            out = int(amt / 1e6 / buy_px * 1e8)
+        elif q["inputMint"] == CB and q["outputMint"] == USDC_MINT:
+            out = int(amt / 1e8 * sell_px * 1e6)
+        else:
+            return httpx.Response(400, json={"error": "unexpected pair"})
+        return httpx.Response(200, json={"outAmount": str(out)})
+
+    return _client(handler), seen
+
+
+class FakeBinance:
+    def __init__(self, series):
+        self.series = series
+
+    def bars(self, symbol, interval, limit):
+        assert symbol == "BTCUSDT"  # signals come from the deep reference market
+        return bars_from(self.series)[-limit:]
+
+
+def test_jupiter_majors_prices_from_real_route_quotes():
+    api, seen = jupiter_mock()
+    m = JupiterMajors(api, FakeBinance(RISING))
+    assert m.buy_price("cbBTC", 300) == pytest.approx(50_000, rel=1e-6)
+    assert m.sell_price("cbBTC", 0.006) == pytest.approx(49_900, rel=1e-6)
+    assert m.quotes(["cbBTC"])["cbBTC"].price_usd == pytest.approx(49_900, rel=1e-6)  # marks at the SELL side
+    assert seen[0]["amount"] == "300000000" and seen[0]["outputMint"] == CB
+    assert len(m.bars("cbBTC", "1h", 10)) == 10
+    with pytest.raises(KeyError):
+        m.token("DOGE")
+    bad, _ = jupiter_mock(fail=True)
+    with pytest.raises(SourceError):
+        JupiterMajors(bad, FakeBinance(RISING)).buy_price("cbBTC", 100)
+
+
+def test_cbbtc_book_buys_at_buy_quote_and_marks_at_sell_quote(db):
+    api, seen = jupiter_mock(buy_px=50_000, sell_px=49_900)
+    data = JupiterMajors(api, FakeBinance(RISING))
+    from meme_agents.shadow import shadow_config
+
+    rules = {"max_position_pct": 30, "max_open_positions": 1, "stop_loss_pct": 4, "take_profit_pct": 0,
+             "paper": {"fee_pct": 0, "network_fee_quote": 0, "platform_fee_pct": 0.1, "platform_fee_pct_new_token": 0.1,
+                       "network_fee_pct": 0, "base_slippage_pct": 0, "impact_multiplier": 0}}
+    spec = BookSpec(market="solana_majors", symbols=["cbBTC"], strategy=ST, rules=rules)
+    b = MarketBook("cb", spec, shadow_config(RiskConfig(), "cb", rules), db, data, clock=lambda: 0.0)
+    b.scan()
+    (pos,) = b.executor.get_positions()
+    assert pos.entry_price == pytest.approx(50_000) and pos.symbol == "cbBTC"
+    assert any(q["amount"] == str(int(pos.cost * 1e6)) for q in seen)  # buy quote sized to the real trade
+    b.manage()
+    p2 = b.executor.get_positions()[0]
+    assert p2.last_price == pytest.approx(49_900, rel=1e-6)  # marked where it could actually be sold
+    assert db.trade(pos.trade_id)["venue"] == "solana"

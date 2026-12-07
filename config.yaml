@@ -114,18 +114,19 @@ shadows:
   arm25:                       # trailing arms later (+25%) instead of +15%
     trailing_activate_pct: 25
 
-# --- market books: other asset classes as SEPARATE paper portfolios (always paper; no live path exists) ---
+# --- market books: other assets as SEPARATE paper portfolios (always paper; no live path exists) ---
 # strategy: trend-following on closed 1h bars (fast EMA > slow EMA, close > slow EMA, close >= N-bar high);
 # exits: SL / trailing / timeout below, plus "close below the slow EMA". Data needs no API keys.
-# rules: overrides of the trading keys above for that book only. Remove a book to stop it.
+# rules: overrides of the trading keys above for that book only. Remove a book to stop it (its history stays).
+# (gold/ETF book removed 2026-12-07 by the owner; BTC via Binance replaced by cbBTC on Solana.)
 books:
-  majors:                      # BTC / ETH spot, Binance public data, 24/7
-    market: crypto_majors
-    symbols: [BTCUSDT, ETHUSDT]
+  cbbtc:                       # cbBTC on Solana vs USDC: signals from Binance BTCUSDT 1h bars,
+    market: solana_majors      # prices from real Jupiter quotes for the position size (route costs included)
+    symbols: [cbBTC]
     rules:
       starting_equity: 1000
       max_position_pct: 30
-      max_open_positions: 2
+      max_open_positions: 1
       stop_loss_pct: 4
       take_profit_pct: 0         # 0 = off: let the trailing stop / trend exit take winners
       trailing_stop_pct: 5
@@ -134,25 +135,10 @@ books:
       max_hold_minutes: 10080    # 7 days
       daily_loss_kill_switch_pct: 10
       total_loss_kill_switch_pct: 25
-      paper: {fee_pct: 0.1, network_fee_quote: 0, platform_fee_pct: 0, platform_fee_pct_new_token: 0,
-              network_fee_pct: 0, base_slippage_pct: 0.05, impact_multiplier: 0}
-  gold_etf:                    # gold (GLD) and US index ETFs; NYSE regular hours only (entries AND exits)
-    market: us_etf
-    symbols: [GLD, SPY, QQQ]
-    rules:
-      starting_equity: 1000
-      max_position_pct: 30
-      max_open_positions: 3
-      stop_loss_pct: 3
-      take_profit_pct: 0
-      trailing_stop_pct: 3
-      trailing_activate_pct: 2.5
-      trailing_floor_pct: 0.5
-      max_hold_minutes: 20160    # 14 days
-      daily_loss_kill_switch_pct: 8
-      total_loss_kill_switch_pct: 20
-      paper: {fee_pct: 0.05, network_fee_quote: 0, platform_fee_pct: 0, platform_fee_pct_new_token: 0,
-              network_fee_pct: 0, base_slippage_pct: 0.03, impact_multiplier: 0}
+      # Jupiter quotes already include pool fees and price impact (measured 7 Dec: ~0.02% round trip at $300),
+      # so only what a quote leaves out is added: platform fee (conservative 0.1%/side) + priority/signature fee.
+      paper: {fee_pct: 0, network_fee_quote: 0.01, platform_fee_pct: 0.1, platform_fee_pct_new_token: 0.1,
+              network_fee_pct: 0, base_slippage_pct: 0.02, impact_multiplier: 0}
 
 alerts:
   channels: [log, webhook, line, email]   # endpoints/tokens come from .env

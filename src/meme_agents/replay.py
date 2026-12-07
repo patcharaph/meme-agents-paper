@@ -93,13 +93,21 @@ def replay_position(row: dict, ticks: list[dict], cfg: RiskConfig, new_token: bo
 
 
 def load_closed_with_ticks(db: Database, mode: str) -> tuple[list[tuple[dict, list[dict], bool]], int]:
-    """([(position row, ticks, new_token)], number of closed positions skipped for having no ticks)."""
+    """([(position row, ticks, new_token)], number of closed positions skipped).
+
+    Skipped: fewer than 2 ticks, or no tick while the position was open (e.g. it closed before tick recording
+    was deployed and only post-close prices exist): replaying those would invent the path that mattered.
+    """
     rows = db.query("SELECT p.*, t.candidate_json FROM positions p JOIN trades t ON t.id=p.trade_id "
                     "WHERE p.mode=? AND p.status='closed' AND p.entry_price>0 ORDER BY p.id", (mode,))
     out, skipped = [], 0
     for r in rows:
         ticks = db.ticks(r["id"])
-        if len(ticks) < 2:
+        opened = datetime.fromisoformat(r["opened_at"])
+        closed = datetime.fromisoformat(r["closed_at"]) if r["closed_at"] else None
+        held = [t for t in ticks if datetime.fromisoformat(t["ts"]) >= opened
+                and (closed is None or datetime.fromisoformat(t["ts"]) <= closed)]
+        if len(ticks) < 2 or not held:
             skipped += 1
             continue
         out.append((r, ticks, _new_token(r)))
@@ -153,6 +161,6 @@ def format_table(results: list[VariantResult], skipped: int) -> str:
         exits = ", ".join(f"{k} {v}" for k, v in r.by_reason().items())
         lines.append(f"{r.name[:16]:16} {r.n:6} {r.wins:5} {wr:6.1f} {r.total_ret_pct:9.1f} {avg:7.2f} "
                      f"{r.truncated:5}  {exits}")
-    lines.append(f"(closed positions without recorded ticks skipped: {skipped}; returns are after the paper cost "
+    lines.append(f"(closed positions skipped, no price path while held: {skipped}; returns are after the paper cost "
                  "model; 'sum ret%' = P/L of equal-size trades in % of one trade)")
     return "\n".join(lines)

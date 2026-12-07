@@ -116,3 +116,39 @@ def test_yesterday_is_in_bangkok_time():
     from datetime import datetime, timezone
 
     assert yesterday_bangkok(datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)) == date(2026, 12, 7)  # 01:00 Dec 8 BKK
+
+
+def test_rules_history_records_changes_and_review_sees_tools(settings, cfg, db, notifier):
+    from datetime import datetime, timezone
+
+    from meme_agents.review import record_rules, rules_history
+
+    t0 = datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc)
+    assert record_rules(db, cfg, now=t0)
+    assert not record_rules(db, cfg, now=t0 + timedelta(hours=1))  # unchanged: nothing appended
+    cfg.scanner.old_pool_min_spike_ratio = 2.5
+    cfg.trailing_floor_pct = 1
+    assert record_rules(db, cfg, now=t0 + timedelta(hours=2))
+    h = rules_history(db, until=t0 + timedelta(days=1))
+    assert h[0]["note"].startswith("first recorded")
+    assert h[1]["changed"]["main.trailing_floor_pct"][1] == 1
+    assert h[1]["changed"]["scanner.old_pool_min_spike_ratio"] == [3.0, 2.5]
+    assert rules_history(db, until=t0 + timedelta(minutes=30))[0]["since"] == t0.isoformat()
+    d = collect(db, cfg, date(2026, 12, 7), "paper")
+    assert "trailing_floor_pct" in d["tools"]["replay_keys"] and "scanner" not in str(d["tools"]["replay_keys"])
+    assert d["rules_history"]
+
+
+def test_prompt_explains_replay_limits_and_rule_timeline():
+    from meme_agents.review import SYSTEM_PROMPT
+
+    assert "ONLY vary exit rules" in SYSTEM_PROMPT and "shadow book" in SYSTEM_PROMPT
+    assert "rules_history" in SYSTEM_PROMPT and "never call it a bug" in SYSTEM_PROMPT
+
+
+def test_process_start_records_rules(settings, cfg, db, notifier):
+    from meme_agents.runtime import on_process_start
+
+    rt = _a_closed_trade(settings, cfg, db, notifier)
+    on_process_start(rt)
+    assert len(db.get("rules_history")) == 1

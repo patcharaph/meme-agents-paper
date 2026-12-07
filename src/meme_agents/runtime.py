@@ -206,6 +206,13 @@ def on_process_start(rt: Runtime) -> None:
     """Record the start; alert on crash-loop (too many starts in a short window)."""
     rt.db.record_start(rt.mode)
     rt.db.set("running_status", "running")
+    try:  # rule timeline for the daily review; must never block start-up
+        from .review import record_rules
+
+        if record_rules(rt.db, rt.cfg):
+            rt.logger.info("orchestrator", "rules", "trading rules changed since the last start (recorded)")
+    except Exception:  # noqa: BLE001
+        log.exception("could not record the rules history")
     window = timedelta(minutes=rt.cfg.alerts.crash_loop_window_minutes)
     n = rt.db.starts_since(utcnow() - window)
     rt.logger.info("orchestrator", "start", f"process started in {rt.mode} mode (start #{n} in last {window})")

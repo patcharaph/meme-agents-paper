@@ -26,6 +26,7 @@ from typing import Any
 from .config import TZ, RiskConfig
 from .db import Database
 from .http import ApiClient, SourceError, redact
+from .replay import EXIT_KEYS
 
 log = logging.getLogger(__name__)
 
@@ -45,9 +46,19 @@ Write the review in Thai, in Markdown, at most about 600 words, with these secti
 2. อะไรได้ผล / อะไรไม่ได้ผล: concrete patterns from the trades (exit reasons, hold times, entry signals,
    repeated tokens, liquidity/age), citing the trades that show them.
 3. เทียบกฎ: what the shadow and market books say compared with the main book.
-4. สมมติฐานที่ควรทดสอบ: at most 3 ideas, each phrased as a test to run with a shadow book or the `replay`
-   command (give the exact config keys and values), never as a change to apply directly.
+4. สมมติฐานที่ควรทดสอบ: at most 3 ideas, each phrased as a test (give the exact config keys and values),
+   never as a change to apply directly. Pick the right tool, see "tools" in the data:
+   - `replay` can ONLY vary exit rules (tools.replay_keys) and ONLY for positions that have recorded price
+     ticks (tools.ticks_recorded_since). It cannot test entry, scanner, Rug Check or sizing rules.
+   - Entry / scanner / Rug Check / sizing rules can only be tested with a shadow book:
+     `shadows: <name>: {<overrides>}` in config.yaml. Check rules.shadows first: an existing shadow may
+     already be testing the idea; say so instead of proposing it again.
 5. ข้อควรระวัง: anything that looks wrong (data gaps, a kill switch, unusual losses).
+
+Rules change over time. rules_history lists when each rule set took effect (recorded at each bot start
+since recording began). Judge every trade by the rules in force when it was OPENED. A trade opened before the
+first rules_history entry ran under unknown, possibly older rules: never call it a bug or a mismatch with the
+current rules; at most note that it predates the recorded history.
 
 Be honest about sample size: with only a few trades, say a pattern is not yet evidence. Do not give
 financial advice or tell the owner to put in more money; the owner decides everything. Only use numbers that
@@ -115,12 +126,58 @@ def collect(db: Database, cfg: RiskConfig, day: date, main_mode: str) -> dict[st
             "top_reject_reasons": [{"reason": redact(r["reject_reason"] or "?")[:160], "n": r["n"]} for r in rejected],
             "trades": trades,
         }
+    first_tick = db.query("SELECT MIN(ts) AS ts FROM price_ticks")
     return {
         "date_bangkok": day.isoformat(),
         "main_mode": main_mode,
         "rules": _rules(cfg),
+        "rules_history": rules_history(db, until=end),
+        "tools": {"replay_keys": list(EXIT_KEYS),
+                  "ticks_recorded_since": first_tick[0]["ts"] if first_tick else None},
         "books": books,
     }
+
+
+# -- rules history ------------------------------------------------------------
+RULES_KEY = "rules_history"
+
+
+def _flatten(d: Any, prefix: str = "") -> dict[str, Any]:
+    if not isinstance(d, dict):
+        return {prefix: d}
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        out.update(_flatten(v, f"{prefix}.{k}" if prefix else str(k)))
+    return out
+
+
+def record_rules(db: Database, cfg: RiskConfig, now: datetime | None = None) -> bool:
+    """Called at every process start: append the trading rules if they differ from the last recorded set."""
+    from .models import utcnow
+
+    flat = _flatten(json.loads(json.dumps(_rules(cfg), default=str)))
+    hist = db.get(RULES_KEY) or []
+    if hist and hist[-1]["rules"] == flat:
+        return False
+    hist.append({"since": (now or utcnow()).isoformat(), "rules": flat})
+    db.set(RULES_KEY, hist[-50:])
+    return True
+
+
+def rules_history(db: Database, until: datetime) -> list[dict[str, Any]]:
+    """Each recorded rule change up to `until`, as the keys that changed (the first entry: 'first recorded')."""
+    out, prev = [], None
+    for h in db.get(RULES_KEY) or []:
+        if datetime.fromisoformat(h["since"]) >= until:
+            break
+        if prev is None:
+            out.append({"since": h["since"], "note": "first recorded rule set (= current rules unless changed below)"})
+        else:
+            keys = sorted(set(prev) | set(h["rules"]))
+            out.append({"since": h["since"], "changed": {k: [prev.get(k), h["rules"].get(k)] for k in keys
+                                                          if prev.get(k) != h["rules"].get(k)}})
+        prev = h["rules"]
+    return out[-10:]
 
 
 def _utc(d: datetime) -> str:

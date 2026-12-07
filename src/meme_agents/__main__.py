@@ -1,4 +1,4 @@
-"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|alert KIND MESSAGE]"""
+"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|review|alert KIND MESSAGE]"""
 
 from __future__ import annotations
 
@@ -25,6 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--variant", "-v", action="append", default=[],
                    help="name:key=value,... e.g. 'wide:trailing_stop_pct=20,trailing_activate_pct=25'")
     r.add_argument("--mode", default=None, help="paper|live (default: the configured mode)")
+    rv = sub.add_parser("review", help="daily trade review by Claude (read-only report; never changes trading)")
+    rv.add_argument("--date", default=None, help="Bangkok day YYYY-MM-DD (default: yesterday)")
+    rv.add_argument("--send", action="store_true", help="also deliver it through the alert channels")
+    rv.add_argument("--dry-run", action="store_true", help="print the data that would be sent; no API call")
     a = sub.add_parser("alert", help="send an alert through the configured channels (used by watchdog)")
     a.add_argument("kind")
     a.add_argument("message")
@@ -58,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
         results, skipped = run(Database(st.db_path), args.mode or base.mode, variants)
         print(format_table(results, skipped))
         return 0
+
+    if cmd == "review":
+        return _review(args)
 
     from .runtime import build_runtime
 
@@ -98,6 +105,44 @@ def main(argv: list[str] | None = None) -> int:
         for handler in logging.getLogger(name).handlers:
             handler.addFilter(RedactFilter())
     server.run()
+    return 0
+
+
+
+def _review(args, client=None) -> int:
+    """Read-only: builds no executor, never runs the live gate, never touches the wallet."""
+    import json
+    from datetime import date
+
+    from .alerts import build_notifier
+    from .config import Settings, load_risk_config
+    from .db import Database
+    from .review import ask_claude, collect, openrouter_client, write_review, yesterday_bangkok
+
+    st = Settings()
+    cfg = load_risk_config(st.config_path, st)
+    day = date.fromisoformat(args.date) if args.date else yesterday_bangkok()
+    data = collect(Database(st.db_path), cfg, day, cfg.mode)
+    if args.dry_run:
+        print(json.dumps(data, indent=1, default=str))
+        return 0
+    if client is None:
+        if st.openrouter_api_key is None:
+            print("OPENROUTER_API_KEY is not set in .env; nothing sent", file=sys.stderr)
+            return 2
+        client = openrouter_client(st.openrouter_api_key.get_secret_value())
+    try:
+        text, usage = ask_claude(client, data, st.review_model or "anthropic/claude-opus-5.5")
+    except Exception as e:  # noqa: BLE001 - report the failure; ApiClient already retried once
+        from .http import redact
+
+        print(f"review failed: {type(e).__name__}: {redact(e)}", file=sys.stderr)
+        return 1
+    path = write_review(text, day, st.reports_dir, usage)
+    print(text)
+    print(f"\n(saved {path}; {usage['input_tokens']} in / {usage['output_tokens']} out tokens, {usage['model']})")
+    if args.send:
+        build_notifier(st, list(cfg.alerts.channels), cfg.mode).send(f"daily_review {day.isoformat()}", text)
     return 0
 
 

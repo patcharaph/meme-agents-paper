@@ -337,3 +337,79 @@ def test_short_entry_fills_below_the_sell_price_with_slippage(db):
                                     "base_slippage_pct": 0.5, "impact_multiplier": 0})
     b.scan()
     assert b.executor.get_positions()[0].entry_price == pytest.approx(99.5)  # sold 0.5% worse, not better
+
+
+# -- live borrow rate for paper shorts ------------------------------------------
+class RatedBars(FakeBars):
+    """FakeBars plus a settable live short-borrow rate (None = the venue fails)."""
+
+    rate: float | None = 0.01
+
+    def short_borrow_pct_per_hour(self, sym):
+        if self.rate is None:
+            raise SourceError("perps down")
+        return self.rate
+
+
+def _at(monkeypatch, t):
+    monkeypatch.setattr("meme_agents.books.utcnow", lambda: t)
+
+
+def test_short_borrow_integrates_changing_live_rate_and_survives_restart(db, monkeypatch):
+    data = RatedBars({"BTCUSDT": FALLING}, {"BTCUSDT": 100.0})
+    b = short_book(db, data, borrow=5.0)  # config fallback deliberately huge: must NOT be used
+    b.scan()
+    pos = b.executor.get_positions()[0]
+    facts = db.trade(pos.trade_id)["candidate_json"]
+    assert '"borrow_pct_per_hour_at_entry": 0.01' in facts and '"borrow_rate_source": "live"' in facts
+    t0 = pos.opened_at
+    _at(monkeypatch, t0 + timedelta(hours=10))
+    b.manage()  # 10h at 0.01%/h = 0.1
+    assert b.executor.get_positions()[0].last_price == pytest.approx(99.9)
+    data.rate = 0.02
+    b2 = short_book(db, data, borrow=5.0)  # "restart": a new book object on the same DB
+    _at(monkeypatch, t0 + timedelta(hours=15))
+    b2.manage()  # + 5h at 0.02%/h = 0.1 more
+    assert b2.executor.get_positions()[0].last_price == pytest.approx(99.8)
+    st = b2.borrow_state(pos.id)
+    assert st["rate"] == 0.02 and st["source"] == "live" and st["accrued"] == pytest.approx(0.2)
+
+
+def test_short_borrow_falls_back_to_last_seen_then_config(db, monkeypatch):
+    data = RatedBars({"BTCUSDT": FALLING}, {"BTCUSDT": 100.0})
+    data.rate = None  # venue down from the start: config rate
+    b = short_book(db, data, borrow=0.03)
+    b.scan()
+    pos = b.executor.get_positions()[0]
+    assert '"borrow_rate_source": "config"' in db.trade(pos.trade_id)["candidate_json"]
+    _at(monkeypatch, pos.opened_at + timedelta(hours=1))
+    b.manage()
+    assert b.borrow_state(pos.id)["source"] == "config"
+    data.rate = 0.01
+    _at(monkeypatch, pos.opened_at + timedelta(hours=2))
+    b.manage()
+    data.rate = None  # down again: keep the last live rate, not the config one
+    _at(monkeypatch, pos.opened_at + timedelta(hours=3))
+    b.manage()
+    st = b.borrow_state(pos.id)
+    assert st["source"] == "last_seen" and st["rate"] == 0.01
+    assert st["accrued"] == pytest.approx(0.03 + 0.01 + 0.01)
+
+
+def test_jupiter_perps_short_borrow_rate_parsing():
+    def handler(req):
+        assert req.url.path.endswith("/pool-info") and req.url.params["mint"] == TOKENS["cbBTC"].perp_mint
+        return httpx.Response(200, json={"shortBorrowRatePercent": "0.0005", "longBorrowRatePercent": "0.0014"})
+
+    api, _ = jupiter_mock()
+    m = JupiterMajors(api, FakeBinance(RISING), perps=_client(handler))
+    assert m.short_borrow_pct_per_hour("cbBTC") == pytest.approx(0.0005)
+    bad = JupiterMajors(api, FakeBinance(RISING), perps=_client(lambda r: httpx.Response(200, json={"x": 1})))
+    with pytest.raises(SourceError):
+        bad.short_borrow_pct_per_hour("cbBTC")
+    absurd = JupiterMajors(api, FakeBinance(RISING),
+                           perps=_client(lambda r: httpx.Response(200, json={"shortBorrowRatePercent": "5"})))
+    with pytest.raises(SourceError):
+        absurd.short_borrow_pct_per_hour("cbBTC")
+    with pytest.raises(SourceError):
+        JupiterMajors(api, FakeBinance(RISING)).short_borrow_pct_per_hour("cbBTC")  # no perps client

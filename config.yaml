@@ -143,7 +143,9 @@ books:
     market: solana_majors      # EMA20 < EMA50, close < EMA50, close <= 24-bar low; exit: close back above EMA50
     symbols: [cbBTC]
     side: short
-    borrow_fee_pct_per_hour: 0.005   # ESTIMATE of perp borrow/funding (~0.12%/day), not measured
+    # borrow: the LIVE Jupiter Perps BTC short rate is used (7 Dec: 0.0005%/h at 46% utilization);
+    # this value is only the fallback when no rate has been fetched yet (conservative, 10x that)
+    borrow_fee_pct_per_hour: 0.005
     rules:
       starting_equity: 1000
       max_position_pct: 30       # 1x: margin = position size, no leverage
@@ -156,7 +158,7 @@ books:
       max_hold_minutes: 10080
       daily_loss_kill_switch_pct: 10
       total_loss_kill_switch_pct: 25
-      # ESTIMATE of perp open/close fee (0.06%/side) + network; price from Jupiter sell (open) / buy (cover) quotes
+      # Jupiter Perps open/close fee 0.06%/side (checked 7 Dec) + network; price from Jupiter sell (open) / buy (cover) quotes
       paper: {fee_pct: 0, network_fee_quote: 0.01, platform_fee_pct: 0.06, platform_fee_pct_new_token: 0.06,
               network_fee_pct: 0, base_slippage_pct: 0.02, impact_multiplier: 0}
 

@@ -4,6 +4,12 @@ config.yaml `books:` names each book. A book has its own market data (markets/ba
 (strategies/trend.py), its own cash / positions / equity / kill switch in mode "book:<name>", and its own
 exit and sizing rules (any trading key of config.yaml can be overridden, as for shadows).
 
+Short books (side: short) model a perp-style short with a MIRROR price: each position is stored and managed as a
+long on s = 2*A - P - borrow, where A is the entry fill and P the real price to buy back (the cover price). So
+s falls exactly as much as P rises, the shared SL / trailing / timeout rules keep working unchanged, and P/L
+equals a short's P/L minus fees and the accrued borrow fee. Stored prices of short positions are mirror prices
+(the trade's candidate_json says so); the real prices are in the signal facts and the marks' notes.
+
 Books are ALWAYS paper: they use PaperExecutor only, there is no live path, and safety.LIVE_APPROVED_MARKETS
 is untouched. A live venue for these markets is a separate decision for the owner. Books send no alerts and
 write no agent events; any exception in a book is logged and swallowed so the main bot is never affected.
@@ -15,7 +21,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -24,7 +30,7 @@ from .config import RiskConfig
 from .db import Database
 from .executors.paper import PaperExecutor
 from .markets.bars import BarSource, build_bar_source
-from .models import Candidate, CloseReason, TradeIntent, TradeState, utcnow
+from .models import Candidate, CloseReason, Quote, TradeIntent, TradeState, utcnow
 from .risk import KillSwitch, evaluate_exit
 from .shadow import shadow_config, summarize_book
 from .strategies.trend import TrendConfig, entry_signal, trend_broken
@@ -40,6 +46,9 @@ class BookSpec(BaseModel):
     scan_interval_s: float = 300  # strategy check (bars are hourly; no need to look more often)
     manage_interval_s: float = 60  # mark-to-market + SL/trailing/timeout
     reentry_cooldown_minutes: float = 360  # no new entry in a symbol this soon after closing it
+    side: Literal["long", "short"] = "long"
+    # short only: perp borrow/funding cost accrued while held, % of the entry notional per hour (an estimate)
+    borrow_fee_pct_per_hour: float = 0.0
     rules: dict[str, Any] = {}  # overrides of config.yaml trading keys (exits, sizing, paper fees, kill switch)
 
 
@@ -81,19 +90,22 @@ class MarketBook:
         for sym in self.spec.symbols:
             bars = self.data.bars(sym, st.interval, st.bars_needed)
             if sym in held:
-                if trend_broken(bars, st):
+                if trend_broken(bars, st, self.spec.side):
                     self._close(held[sym], str(CloseReason.SCANNER_INVALIDATED))
                 continue
             if self.kill.active or self._cooling_down(sym):
                 continue
-            ok, facts = entry_signal(bars, st)
+            ok, facts = entry_signal(bars, st, self.spec.side)
             if ok:
                 self._enter(sym, facts)
 
     def manage(self) -> None:
         positions = self.executor.get_positions()
         if positions:
-            self.executor.mark_to_market(self.data.quotes([p.mint for p in positions]))
+            if self.spec.side == "short":
+                self.executor.mark_to_market(self._mirror_quotes(positions))
+            else:
+                self.executor.mark_to_market(self.data.quotes([p.mint for p in positions]))
             if self.data.is_open():  # no fills while the exchange is closed
                 for pos in self.executor.get_positions():
                     reason = evaluate_exit(pos, self.cfg)
@@ -106,6 +118,28 @@ class MarketBook:
         if self.kill.active and self.cfg.kill_switch_close_positions and self.data.is_open():
             for pos in self.executor.get_positions():
                 self._close(pos, str(CloseReason.KILL_SWITCH))
+
+    # -- shorts ------------------------------------------------------------
+    def _cover_price(self, pos) -> float | None:
+        """Real price to buy back this position's tokens now."""
+        buy_price = getattr(self.data, "buy_price", None)
+        if buy_price is not None:
+            return buy_price(pos.mint, pos.qty * pos.entry_price)
+        q = self.data.quotes([pos.mint]).get(pos.mint)
+        return q.price_usd if q else None
+
+    def _mirror_quotes(self, positions) -> dict[str, Quote]:
+        out = {}
+        for p in positions:
+            cover = self._cover_price(p)
+            if cover is None:
+                continue
+            hours = (utcnow() - p.opened_at).total_seconds() / 3600
+            borrow = p.entry_price * self.spec.borrow_fee_pct_per_hour / 100 * hours
+            # floor: a mirror price at or below zero means the short lost its whole margin
+            out[p.mint] = Quote(mint=p.mint, price_usd=max(2 * p.entry_price - cover - borrow, p.entry_price * 1e-6),
+                                liquidity_usd=1e12)
+        return out
 
     # -- orders ------------------------------------------------------------
     def _cooling_down(self, sym: str) -> bool:
@@ -122,7 +156,14 @@ class MarketBook:
         eq = self.executor.get_equity()
         d = self.sizer.size(eq.equity, eq.cash, len(self.executor.get_positions()))
         buy_price = getattr(self.data, "buy_price", None)
-        if d.ok and buy_price is not None:  # a venue that quotes the real route for this size (e.g. Jupiter)
+        if self.spec.side == "short":  # a short opens by selling: use the sell-side price (= quotes())
+            quote = self.data.quotes([sym]).get(sym)
+            if quote is None:
+                return
+            price, liq = quote.price_usd, quote.liquidity_usd
+            facts = {**facts, "real_entry_price": price,
+                     "note": "short: position prices are mirror prices 2*entry - cover_price - borrow"}
+        elif d.ok and buy_price is not None:  # a venue that quotes the real route for this size (e.g. Jupiter)
             price, liq = buy_price(sym, d.size_quote), 1e12
         else:
             quote = self.data.quotes([sym]).get(sym)
@@ -130,14 +171,20 @@ class MarketBook:
                 return
             price, liq = quote.price_usd, quote.liquidity_usd
         c = Candidate(chain=self.data.venue, mint=sym, pair=sym, symbol=self.data.display(sym), source=self.mode,
-                      price_usd=price, liquidity_usd=liq, signals=["trend_breakout"],
+                      price_usd=price, liquidity_usd=liq,
+                      signals=["trend_breakdown_short" if self.spec.side == "short" else "trend_breakout"],
                       asset_class=self.data.asset_class(sym))
         trade_id = self.db.create_trade(self.mode, sym, c.symbol, sym, self.mode, {**c.summary(), "signal": facts},
                                         asset_class=c.asset_class, venue=c.chain)
         if not d.ok:
             self.db.update_trade(trade_id, state=TradeState.REJECTED, reject_reason=d.reason)
             return
-        fill = self.executor.open(TradeIntent(candidate=c, size_quote=d.size_quote, ref_price=c.price_usd,
+        ref = c.price_usd
+        if self.spec.side == "short":
+            # PaperExecutor fills buys at ref*(1+slip); a short SELLS, so its fill must be price*(1-slip)
+            slip = self.executor._slippage(d.size_quote, c.liquidity_usd) / 100
+            ref = c.price_usd * (1 - slip) / (1 + slip)
+        fill = self.executor.open(TradeIntent(candidate=c, size_quote=d.size_quote, ref_price=ref,
                                               reason=facts["reason"], trade_id=trade_id))
         if fill.ok:
             self.db.update_trade(trade_id, state=TradeState.OPEN, size_quote=d.size_quote, reason_text=facts["reason"])
@@ -152,7 +199,7 @@ class MarketBook:
     # -- reporting ---------------------------------------------------------
     def summary(self) -> dict[str, Any]:
         return {**summarize_book(self.name, self.db, self.mode, self.executor, self.cfg),
-                "market": self.spec.market, "symbols": [self.data.display(s) for s in self.spec.symbols],
+                "market": self.spec.market, "side": self.spec.side, "symbols": [self.data.display(s) for s in self.spec.symbols],
                 "kill_switch": self.kill.active}
 
 

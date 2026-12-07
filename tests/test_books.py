@@ -269,3 +269,71 @@ def test_cbbtc_book_buys_at_buy_quote_and_marks_at_sell_quote(db):
     p2 = b.executor.get_positions()[0]
     assert p2.last_price == pytest.approx(49_900, rel=1e-6)  # marked where it could actually be sold
     assert db.trade(pos.trade_id)["venue"] == "solana"
+
+
+# -- paper shorts ---------------------------------------------------------------
+def short_book(db, data, borrow=0.0, **rules):
+    from meme_agents.shadow import shadow_config
+
+    rules = {"max_position_pct": 30, "max_open_positions": 1, "stop_loss_pct": 4, "take_profit_pct": 0,
+             "trailing_stop_pct": 5, "trailing_activate_pct": 4, "trailing_floor_pct": 1,
+             "paper": {"fee_pct": 0, "network_fee_quote": 0, "platform_fee_pct": 0, "platform_fee_pct_new_token": 0,
+                       "network_fee_pct": 0, "base_slippage_pct": 0, "impact_multiplier": 0}, **rules}
+    spec = BookSpec(market="crypto_majors", symbols=list(data.series), strategy=ST, rules=rules, side="short",
+                    borrow_fee_pct_per_hour=borrow)
+    return MarketBook("sh", spec, shadow_config(RiskConfig(), "sh", rules), db, data, clock=lambda: 0.0)
+
+
+def test_short_signal_mirrors_long():
+    assert entry_signal(bars_from(FALLING), ST, "short")[0]
+    assert not entry_signal(bars_from(RISING), ST, "short")[0]
+    assert "SHORT" in entry_signal(bars_from(FALLING), ST, "short")[1]["reason"]
+    assert trend_broken(bars_from(RISING), ST, "short") and not trend_broken(bars_from(FALLING), ST, "short")
+
+
+def test_short_profits_when_price_falls_exactly_like_a_short(db):
+    data = FakeBars({"BTCUSDT": FALLING}, {"BTCUSDT": 100.0})
+    b = short_book(db, data)
+    b.scan()
+    (pos,) = b.executor.get_positions()
+    assert pos.entry_price == pytest.approx(100.0) and pos.cost == pytest.approx(300, rel=0.01)
+    assert "mirror" in db.trade(pos.trade_id)["candidate_json"]
+    data.prices["BTCUSDT"] = 97.0  # price -3% -> short +3%
+    b.manage()
+    p = b.executor.get_positions()[0]
+    assert p.last_price == pytest.approx(103.0)  # mirror: 2*100 - 97
+    assert b.executor.get_equity().equity == pytest.approx(1000 + 0.03 * 300, rel=1e-6)
+
+
+def test_short_stop_loss_when_price_rises(db):
+    data = FakeBars({"BTCUSDT": FALLING}, {"BTCUSDT": 100.0})
+    b = short_book(db, data)
+    b.scan()
+    data.prices["BTCUSDT"] = 104.5  # +4.5% against the short, SL is 4%
+    b.manage()
+    assert b.executor.get_positions() == []
+    closed = db.closed_positions("book:sh")[0]
+    assert closed["close_reason"] == "sl" and closed["pnl"] == pytest.approx(-0.045 * 300, rel=0.01)
+
+
+def test_short_trend_exit_and_borrow_fee(db, monkeypatch):
+    data = FakeBars({"BTCUSDT": FALLING}, {"BTCUSDT": 100.0})
+    b = short_book(db, data, borrow=0.01)  # 0.01% of entry per hour
+    b.scan()
+    pos = b.executor.get_positions()[0]
+    later = pos.opened_at + timedelta(hours=10)
+    monkeypatch.setattr("meme_agents.books.utcnow", lambda: later)
+    b.manage()  # price unchanged: only 10h of borrow (0.1%) is lost
+    assert b.executor.get_positions()[0].last_price == pytest.approx(100.0 - 0.1)
+    data.series["BTCUSDT"] = RISING
+    b.scan()
+    assert db.closed_positions("book:sh")[0]["close_reason"] == "scanner_invalidated"
+
+
+def test_short_entry_fills_below_the_sell_price_with_slippage(db):
+    data = FakeBars({"BTCUSDT": FALLING}, {"BTCUSDT": 100.0})
+    b = short_book(db, data, paper={"fee_pct": 0, "network_fee_quote": 0, "platform_fee_pct": 0,
+                                    "platform_fee_pct_new_token": 0, "network_fee_pct": 0,
+                                    "base_slippage_pct": 0.5, "impact_multiplier": 0})
+    b.scan()
+    assert b.executor.get_positions()[0].entry_price == pytest.approx(99.5)  # sold 0.5% worse, not better

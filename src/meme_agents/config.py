@@ -141,6 +141,8 @@ class RiskConfig(_Strict):
     live: LiveConfig = LiveConfig()
     rate_limits: RateLimits = RateLimits()
     alerts: AlertsConfig = AlertsConfig()
+    # shadow portfolios: name -> overrides of the keys above (always paper; see shadow.py)
+    shadows: dict[str, dict] = {}
 
     @model_validator(mode="after")
     def _trailing_floor_below_activation(self) -> "RiskConfig":

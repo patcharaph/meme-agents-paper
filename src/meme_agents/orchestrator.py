@@ -46,6 +46,7 @@ class Orchestrator:
     ):
         self.db, self.cfg, self.scanner, self.gate, self.sizer = db, cfg, scanner, gate, sizer
         self.market = market
+        self.shadows: list = []  # shadow.ShadowBook: paper A/B books fed by this loop (set by build_runtime)
         self.executor, self.price_feed, self.logger = executor, price_feed, logger
         self.kill_switch, self.notifier = kill_switch, notifier
         self.exit_only = False  # set when live restarts with the wallet over its cap: manage exits, never buy
@@ -68,42 +69,75 @@ class Orchestrator:
 
     # -- entries ---------------------------------------------------------
     def scan_once(self) -> None:
+        blocked = None
         if self.kill_switch.active:
-            self.logger.info("orchestrator", "skip", "kill switch active: scan skipped, no new positions")
-            return
-        if self.exit_only:
-            self.logger.info("orchestrator", "skip", "exit-only mode (wallet over cap): scan skipped")
-            return
-        if self.market is not None and not self.market.is_open():
+            blocked = "kill switch active: scan skipped, no new positions"
+        elif self.exit_only:
+            blocked = "exit-only mode (wallet over cap): scan skipped"
+        elif self.market is not None and not self.market.is_open():
             self.logger.info("orchestrator", "skip", f"market {self.market.name} closed: scan skipped")
+            return  # shadows follow market hours too
+        if blocked:
+            self.logger.info("orchestrator", "skip", blocked)
+            if not self.shadows:
+                return
+            self._shadow_scan(self.scanner.scan(), {})  # the main bot is halted; shadow books keep trading paper
             return
         res = self.scanner.scan()
         for name, err in res.source_errors.items():
             self.logger.error("scanner", f"source {name} unavailable, skipped this round: {err}")
         self.logger.info("scanner", "scan", f"{len(res.candidates)} candidates, {len(res.filtered)} filtered out",
                          {"filtered": [(c.symbol, why) for c, why in res.filtered[:30]]})
+        verdicts: dict = {}
         for c in res.candidates:
             if self.kill_switch.active or self.exit_only:
                 break
-            self._process_candidate(c)
+            v = self._process_candidate(c)
+            if v is not None:
+                verdicts[c.mint] = v
+        self._shadow_scan(res, verdicts)
 
-    def _process_candidate(self, c) -> None:
+    def _shadow_scan(self, res, verdicts: dict) -> None:
+        """Offer every scanned candidate to each shadow book; reuse the main Rug Check verdicts, fetch the rest."""
+        if not self.shadows:
+            return
+        now = utcnow()
+        pool = list(res.candidates) + [c for c, _ in res.filtered]
+        for book in self.shadows:
+            taken = 0
+            for c in pool:
+                if taken >= book.cfg.scanner.max_candidates_per_scan:
+                    break
+                try:
+                    if not book.wants(c, now):
+                        continue
+                    if c.mint not in verdicts:
+                        verdicts[c.mint] = self.gate.check(c)
+                    book.enter(c, verdicts[c.mint])
+                    taken += 1
+                except SourceError as e:  # no report -> no trade, also for shadows
+                    log.info("shadow %s skipped %s: %s", book.name, c.symbol, e)
+                except Exception:  # noqa: BLE001 - a shadow must never break the main bot
+                    log.exception("shadow %s failed on %s", book.name, c.symbol)
+
+    def _process_candidate(self, c):
+        """Runs the main pipeline for one candidate; returns the entry-gate verdict when one was obtained."""
         trade_id = self.logger.candidate(c)
         try:
             verdict = self.gate.check(c)
         except SourceError as e:
             # no report -> no trade
             self.logger.failed(trade_id, "rug_check", c, f"RugCheck unavailable, not trading without a report: {e}")
-            return
+            return None
         self.logger.rug_result(trade_id, c, verdict.passed, verdict.reasons, verdict.facts)
         if not verdict.passed:
-            return
+            return verdict
         eq = self.executor.get_equity()
         n_open = len(self.executor.get_positions()) + len(self._pending())
         decision = self.sizer.size(eq.equity, eq.cash, n_open, self.kill_switch.active or self.exit_only)
         self.logger.size_result(trade_id, c, decision.ok, decision.size_quote, decision.reason)
         if not decision.ok:
-            return
+            return verdict
         ref = self.executor.price_of(c)
         fill = self.executor.open(TradeIntent(candidate=c, size_quote=decision.size_quote, ref_price=ref,
                                               reason=decision.reason, trade_id=trade_id))
@@ -118,6 +152,7 @@ class Orchestrator:
                 self.notifier.send("live_order_pending", f"{c.symbol}: {fill.error}")
             elif self.live and not fill.extra.get("rejected"):
                 self.notifier.send("live_order_failed", f"{c.symbol}: {fill.error}")
+        return verdict
 
     # -- position management ---------------------------------------------
     def manage_once(self) -> None:
@@ -130,8 +165,10 @@ class Orchestrator:
                 self.notifier.send(kind, ev.message)
         positions = self.executor.get_positions()
         watched = self._watched()
-        if positions or watched:
-            mints = list(dict.fromkeys([p.mint for p in positions] + [w["mint"] for w in watched]))
+        shadow_mints = [m for b in self.shadows for m in b.mints()]
+        quotes = None
+        if positions or watched or shadow_mints:
+            mints = list(dict.fromkeys([p.mint for p in positions] + [w["mint"] for w in watched] + shadow_mints))
             try:
                 quotes = self.price_feed.quotes(mints)
             except SourceError as e:
@@ -145,6 +182,11 @@ class Orchestrator:
                 if positions:
                     self.executor.mark_to_market(quotes)
                 self._record_ticks(positions, watched, quotes)
+        for book in self.shadows:
+            try:
+                book.manage(quotes)
+            except Exception:  # noqa: BLE001 - a shadow must never break the main bot
+                log.exception("shadow %s manage failed", book.name)
 
         eq = self.executor.get_equity()
         self.db.snapshot_equity(self.executor.mode, eq.equity, eq.cash, eq.positions_value)

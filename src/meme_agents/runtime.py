@@ -181,6 +181,9 @@ def build_runtime(
     logger = TradeLogger(db, make_reason_writer(settings), mode, executor.currency)
     orch = Orchestrator(db, cfg, scanner, market.gate, sizer, executor, feed, logger, kill, notifier, market=market)
     orch.exit_only = bool(live_limits and live_limits.exit_only)
+    from .shadow import build_shadows
+
+    orch.shadows = build_shadows(cfg, db)
     holder["orch"] = orch
     return Runtime(settings, cfg, db, executor, orch, kill, notifier, logger, live_limits, market)
 

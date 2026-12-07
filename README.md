@@ -127,13 +127,19 @@ docker compose logs -f --tail=200 bot                   # rotated at 10 MB x 5 f
   `live.thb_per_usd`), trade stats, equity curve, daily P/L, open positions with SL/TP/trailing levels,
   filterable/sortable trade history with entry/exit reasons, and agent status. Light/dark, phone-friendly,
   auto-refresh.
-- **Update the code:** `cd /opt/meme-agents-paper && git pull && docker compose up -d --build`.
+- **Update the code:** `sudo -u meme bash /opt/meme-agents-paper/scripts/deploy.sh`. It backs up the DB,
+  fast-forwards to `origin/main` (stops on local changes), rebuilds, and waits until the container is healthy.
+  If it is not healthy, the script prints the rollback command. It never touches `.env`.
+- **Backups:** `scripts/backup_db.sh [label]` writes a consistent, gzipped SQLite copy to `~/backups`,
+  keeping 14 days (`KEEP_DAYS`). Restore: stop the bot, `gunzip` the copy over `data/meme_agents.db`
+  (owned 10001:10001), then start the bot.
 
 **Cron** (as `meme`: `crontab -e`). Logs and state go under `$HOME`, so no root is needed:
 
 ```
 55 23 * * * REPORT_REMOTE=git@github.com:patcharaph/meme-agents-paper.git bash /opt/meme-agents-paper/scripts/push_daily_summary.sh >> $HOME/meme-agents-push.log 2>&1
 */5 * * * * bash /opt/meme-agents-paper/scripts/watchdog.sh >> $HOME/meme-agents-watchdog.log 2>&1
+15 4 * * * bash /opt/meme-agents-paper/scripts/backup_db.sh >> $HOME/meme-agents-backup.log 2>&1
 ```
 
 ### Deploy key: separate from the wallet key

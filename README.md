@@ -195,6 +195,11 @@ What the bot does on its own in live mode, so the alerts make sense:
 - **Exit-only mode.** If the wallet is over its cap at restart while positions are still open, the bot starts
   anyway but only manages exits, and alerts `exit_only`. Withdraw the excess by hand.
 - **Total-loss stop.** Besides the −20% daily kill switch, a −50% cumulative stop halts trading.
+- **Rent reclaim.** After a full sell, the emptied token account is closed on a later tick and its ~0.002 SOL
+  rent comes back to the wallet; the trade's P/L is credited (`rent_refund` event). If it cannot close after 3
+  tries it logs `rent_refund_failed` and the rent can be reclaimed by hand.
+- **Priority fees.** Jupiter picks the fee, capped at `live.max_priority_fee_lamports_entry` / `_exit`;
+  an order quoting more is not signed.
 
 ## Data sources
 

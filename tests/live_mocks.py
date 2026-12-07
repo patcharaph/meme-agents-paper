@@ -19,6 +19,9 @@ from meme_agents.executors.jupiter import transaction_signature
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
 FEES = 15_000  # priority + signature lamports per swap
+ATA = "4Nd1mYFsBnnjqNhJkdBoKYLC8GAQ2e7aVLTgyVaJDWTq"  # the wallet's token account for the mock token
+ATA_RENT = 2_039_280
+TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 
 
 def unsigned_tx_b64(payer: Keypair, fee_payer: Keypair | None = None) -> str:
@@ -50,6 +53,8 @@ class Chain:
         self.decimals = decimals
         self.landed: set[str] = set()
         self.reverted: set[str] = set()
+        self.ata_open = token_raw > 0  # buys create the token account; selling everything leaves it empty
+        self.closes: list[str] = []
 
     @property
     def height(self) -> int:
@@ -59,6 +64,7 @@ class Chain:
         if order["inputMint"] == SOL_MINT:  # buy
             self.sol -= int(order["inAmount"]) + FEES
             self.token += int(order["outAmount"])
+            self.ata_open = True
         else:  # sell
             self.token -= int(order["inAmount"])
             self.sol += int(order["outAmount"]) - FEES
@@ -76,6 +82,7 @@ class MockJupiter:
         self.with_lvbh = True
         self.gasless_fee_payer: Keypair | None = None  # set -> RFQ/gasless-shaped order
         self.sig_fee_payer_override = None
+        self.priority_fee = 10_000
         # each entry: {"status","code",...} plus optional "raise": True (HTTP failure) and "landed": bool
         self.execute_results: list[dict] = []
         self.orders: list[dict] = []
@@ -92,7 +99,7 @@ class MockJupiter:
                 "inputMint": q["inputMint"], "outputMint": q["outputMint"],
                 "inAmount": str(self.in_amount_override or q["amount"]), "outAmount": str(self.out_amount),
                 "priceImpact": self.price_impact, "slippageBps": int(q["slippageBps"]), "router": "metis",
-                "prioritizationFeeLamports": 10_000, "signatureFeeLamports": 5_000, "taker": q["taker"],
+                "prioritizationFeeLamports": self.priority_fee, "signatureFeeLamports": 5_000, "taker": q["taker"],
                 "signatureFeePayer": str(fp.pubkey()) if fp else q["taker"], "gasless": fp is not None,
             }
             if self.sig_fee_payer_override is not None:
@@ -129,6 +136,7 @@ class MockRpc:
         self.status_down = False
         self.balance_down = False
         self.simulate_err = None
+        self.send_lands = True
         self.status_override: dict[str, dict | None] = {}
         self.hide_landed = False  # RPC never reports any signature (e.g. lagging/broken index)
         self.calls: list[str] = []
@@ -160,8 +168,23 @@ class MockRpc:
         elif m == "getTokenSupply":
             res = {"value": {"decimals": c.decimals}}
         elif m == "getTokenAccountsByOwner":
-            res = {"value": [{"account": {"data": {"parsed": {"info": {"tokenAmount": {
-                "amount": str(c.token), "decimals": c.decimals}}}}}}] if c.token else []}
+            res = {"value": [{"pubkey": ATA, "account": {"owner": TOKEN_PROGRAM, "lamports": ATA_RENT, "data": {
+                "parsed": {"info": {"tokenAmount": {"amount": str(c.token), "decimals": c.decimals}}}}}}]
+                if (c.token or c.ata_open) else []}
+        elif m == "getLatestBlockhash":
+            res = {"value": {"blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": c.height + 150}}
+        elif m == "sendTransaction":
+            tx = VersionedTransaction.from_bytes(base64.b64decode(p[0]))
+            sig = str(tx.signatures[0])
+            c.closes.append(sig)
+            if self.send_lands:
+                if c.token == 0 and c.ata_open:
+                    c.ata_open = False
+                    c.sol += ATA_RENT - 5_000
+                    c.landed.add(sig)
+                else:
+                    c.reverted.add(sig)  # CloseAccount on a non-empty account fails on-chain
+            res = sig
         elif m == "getBlockHeight":
             res = c.height
         elif m == "simulateTransaction":

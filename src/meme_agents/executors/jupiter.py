@@ -57,6 +57,10 @@ class JupiterOrder:
             return None
 
     @property
+    def priority_fee_lamports(self) -> int:
+        return int(self.raw.get("prioritizationFeeLamports") or 0)
+
+    @property
     def fee_lamports(self) -> int:
         """Network costs the taker pays: signature + priority/tips + rent (e.g. a new token account)."""
         r = self.raw
@@ -105,7 +109,8 @@ class JupiterClient:
         self.client = client
 
     def order(self, input_mint: str, output_mint: str, amount: int, taker: str, slippage_bps: int,
-              priority_fee_lamports: int | None = None) -> JupiterOrder:
+              priority_fee_lamports: int | None = None, max_cap: bool = False) -> JupiterOrder:
+        """max_cap: priority_fee_lamports is a ceiling for Jupiter's own estimate (broadcastFeeType=maxCap)."""
         params: dict[str, Any] = {
             "inputMint": input_mint, "outputMint": output_mint, "amount": str(amount), "taker": taker,
             "slippageBps": slippage_bps,
@@ -113,6 +118,7 @@ class JupiterClient:
         }
         if priority_fee_lamports is not None:
             params["priorityFeeLamports"] = priority_fee_lamports
+            params["broadcastFeeType"] = "maxCap" if max_cap else "exactFee"
         return JupiterOrder(self.client.get_json("/order", params=params, use_cache=False))
 
     def execute(self, signed_tx_b64: str, request_id: str) -> dict[str, Any]:

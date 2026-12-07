@@ -8,7 +8,7 @@ from solders.message import to_bytes_versioned
 from solders.transaction import VersionedTransaction
 
 from conftest import make_candidate
-from live_mocks import FEES, Chain, Clock, MockJupiter, MockRpc, unsigned_tx_b64
+from live_mocks import ATA_RENT, FEES, Chain, Clock, MockJupiter, MockRpc, unsigned_tx_b64
 from meme_agents.__main__ import main
 from meme_agents.config import RiskConfig, Settings, load_risk_config
 from meme_agents.db import Database
@@ -558,3 +558,98 @@ def test_balance_zero_close_is_critical_alert(tmp_path, notifier, channel):
     rt.orchestrator.manage_once()  # second: closed
     assert "critical_balance_zero" in [k for k, _ in channel.sent]
     assert ex.get_positions() == []
+
+
+# ---- per-trade costs: priority fee caps and token-account rent ----------------------
+
+def test_priority_fee_is_capped_per_side(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    f = ex.open(buy_intent())
+    assert f.ok
+    assert jup.last_params["priorityFeeLamports"] == "100000" and jup.last_params["broadcastFeeType"] == "maxCap"
+    assert ex.close(f.position_id, "sl").ok
+    assert jup.last_params["priorityFeeLamports"] == "1000000"  # exits get more room
+
+
+def test_order_quoting_priority_fee_above_cap_is_not_signed(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    jup.priority_fee = 150_000  # Jupiter ignored the cap
+    f = ex.open(buy_intent())
+    assert not f.ok and f.extra["rejected"] and "priority fee 150000" in f.error
+    assert jup.executes == []
+
+
+def test_exact_priority_fee_from_config_still_works(tmp_path):
+    cfg = live_cfg()
+    cfg.live.priority_fee_lamports = 20_000
+    ex, db, jup, *_ = make_live(tmp_path, cfg=cfg)
+    assert ex.open(buy_intent()).ok
+    assert jup.last_params["priorityFeeLamports"] == "20000" and jup.last_params["broadcastFeeType"] == "exactFee"
+
+
+def test_full_sell_then_rent_is_reclaimed_and_credited_to_the_trade(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    jup.out_amount = 40_000_000
+    out = ex.close(pid, "tp")
+    assert out.ok and chain.ata_open
+    sol_before = chain.sol
+    ex.reconcile()  # sends the close
+    assert len(chain.closes) == 1 and not chain.ata_open
+    assert chain.sol == sol_before + ATA_RENT - 5_000
+    ex.reconcile()  # sees it confirmed and credits the trade
+    refund = (ATA_RENT - 5_000) / 1e9
+    assert db.position_row(pid)["pnl"] == pytest.approx(out.extra["pnl"] + refund)
+    assert [e["kind"] for e in db.recent_events(5)][0] == "rent_refund"
+    ex.reconcile()
+    assert len(chain.closes) == 1  # done: nothing re-sent
+
+
+def test_rent_reclaim_skips_a_token_bought_again(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    jup.out_amount = 40_000_000
+    assert ex.close(pid, "tp").ok
+    jup.out_amount = 1_000_000_000
+    assert ex.open(buy_intent()).ok  # same token held again before the sweep ran
+    ex.reconcile()
+    assert chain.closes == [] and chain.ata_open
+
+
+def test_rent_reclaim_gives_up_after_failed_simulations(tmp_path):
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path)
+    pid = ex.open(buy_intent()).position_id
+    assert ex.close(pid, "tp").ok
+    rpc.simulate_err = {"InstructionError": [0, {"Custom": 37}]}  # e.g. Token-2022 withheld fees
+    for _ in range(4):
+        ex.reconcile()
+    assert chain.closes == []
+    assert any(e["kind"] == "rent_refund_failed" for e in db.recent_events(10))
+    assert not db.query("SELECT 1 FROM kv WHERE key LIKE 'ata_close:%'")
+
+
+def test_rent_reclaim_can_be_disabled(tmp_path):
+    cfg = live_cfg()
+    cfg.live.close_token_accounts = False
+    ex, db, jup, rpc, chain, _ = make_live(tmp_path, cfg=cfg)
+    pid = ex.open(buy_intent()).position_id
+    assert ex.close(pid, "tp").ok
+    ex.reconcile()
+    assert chain.closes == []
+
+
+def test_close_account_transaction_shape():
+    from solders.hash import Hash
+    from meme_agents.executors.token_accounts import TOKEN_2022_PROGRAM, build_close_tx
+    acc = str(Keypair().pubkey())
+    tx = VersionedTransaction.from_bytes(base64.b64decode(build_close_tx(
+        KP, [{"address": acc, "program": TOKEN_2022_PROGRAM}], str(Hash.new_unique()))))
+    msg = tx.message
+    keys = [str(k) for k in msg.account_keys]
+    assert keys[0] == str(KP.pubkey())  # we pay and sign
+    (ix,) = msg.instructions
+    assert keys[ix.program_id_index] == TOKEN_2022_PROGRAM and bytes(ix.data) == bytes([9])
+    assert [keys[i] for i in ix.accounts] == [acc, str(KP.pubkey()), str(KP.pubkey())]  # rent back to us
+    assert tx.signatures[0].verify(KP.pubkey(), to_bytes_versioned(msg))
+    with pytest.raises(ValueError, match="not a token program"):
+        build_close_tx(KP, [{"address": acc, "program": str(Keypair().pubkey())}], str(Hash.new_unique()))

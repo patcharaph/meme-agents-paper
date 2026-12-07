@@ -54,6 +54,25 @@ class SolanaRpc:
             decimals = int(ta["decimals"])
         return raw, decimals
 
+    def token_accounts(self, owner: str, mint: str) -> list[dict]:
+        """Every token account the owner has for this mint: address, owning program, raw amount, lamports."""
+        res = self.call("getTokenAccountsByOwner", [owner, {"mint": mint},
+                                                    {"encoding": "jsonParsed", "commitment": "confirmed"}])
+        out = []
+        for acc in res.get("value", []):
+            a = acc["account"]
+            out.append({"address": acc["pubkey"], "program": a["owner"], "lamports": int(a.get("lamports") or 0),
+                        "amount": int(a["data"]["parsed"]["info"]["tokenAmount"]["amount"])})
+        return out
+
+    def latest_blockhash(self) -> tuple[str, int]:
+        v = self.call("getLatestBlockhash", [{"commitment": "confirmed"}])["value"]
+        return v["blockhash"], int(v["lastValidBlockHeight"])
+
+    def send_transaction(self, signed_tx_b64: str) -> str:
+        return str(self.call("sendTransaction", [signed_tx_b64, {"encoding": "base64", "maxRetries": 3,
+                                                                 "preflightCommitment": "confirmed"}]))
+
     def get_mint_decimals(self, mint: str) -> int:
         return int(self.call("getTokenSupply", [mint])["value"]["decimals"])
 

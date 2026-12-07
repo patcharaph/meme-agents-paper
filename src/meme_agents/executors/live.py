@@ -29,6 +29,7 @@ from ..scanner.dexscreener import SOL_MINT
 from .base import EquityView
 from .jupiter import RETRYABLE_EXECUTE_CODES, JupiterClient, JupiterOrder, sign_transaction, transaction_signature
 from .solana_rpc import LAMPORTS_PER_SOL, SolanaRpc
+from .token_accounts import SIGNATURE_FEE_LAMPORTS, TOKEN_PROGRAMS, build_close_tx
 
 log = logging.getLogger(__name__)
 
@@ -162,8 +163,15 @@ class LiveExecutor:
             self._sleep(lv.confirm_poll_s)
 
     # -- swaps -------------------------------------------------------------
+    def _priority(self, exit_: bool) -> tuple[int, bool]:
+        """(priorityFeeLamports, max_cap): an exact fee from config, else a cap on Jupiter's estimate."""
+        lv = self.cfg.live
+        if lv.priority_fee_lamports is not None:
+            return lv.priority_fee_lamports, False
+        return (lv.max_priority_fee_lamports_exit if exit_ else lv.max_priority_fee_lamports_entry), True
+
     def _swap(self, input_mint: str, output_mint: str, amount: int, cap_pct: float,
-              landed_check: Callable[[], bool] | None = None) -> SwapOutcome:
+              landed_check: Callable[[], bool] | None = None, exit_: bool = False) -> SwapOutcome:
         """landed_check: wallet-balance test run before any re-quote. If the balance moved, an earlier attempt
         landed even though its signature was never seen -> pending, never a second swap."""
         lv = self.cfg.live
@@ -174,8 +182,9 @@ class LiveExecutor:
                 return SwapOutcome("failed", None, None, None,
                                    f"swap time budget {lv.max_swap_seconds:.0f}s exhausted; {last_err}")
             try:
+                fee, max_cap = self._priority(exit_)
                 order = self.jupiter.order(input_mint, output_mint, amount, self.owner, int(cap_pct * 100),
-                                           lv.priority_fee_lamports)
+                                           fee, max_cap=max_cap)
             except SourceError as e:  # nothing was signed or sent: safe to try again
                 last_err = f"order failed: {e}"
                 self._sleep(1)
@@ -183,6 +192,9 @@ class LiveExecutor:
             problems = order.validation_problems(amount, self.owner)
             if problems:
                 return SwapOutcome("rejected", order, error="invalid order: " + "; ".join(problems))
+            if order.priority_fee_lamports > fee:
+                return SwapOutcome("rejected", order, error=f"priority fee {order.priority_fee_lamports} lamports > "
+                                   f"cap {fee}; not signed")
             impact = order.price_impact_pct
             if impact is None:
                 return SwapOutcome("rejected", order, error="quote has no price impact; refusing to sign")
@@ -352,7 +364,7 @@ class LiveExecutor:
                 return self._close_zero_balance(pos, reason, fill)
 
         out = self._swap(pos.mint, SOL_MINT, raw, self.cfg.max_exit_slippage_pct,
-                         landed_check=lambda: self.rpc.get_token_balance(self.owner, pos.mint)[0] < raw)
+                         landed_check=lambda: self.rpc.get_token_balance(self.owner, pos.mint)[0] < raw, exit_=True)
         fill.signature = out.signature
         if out.order is not None and out.order.price_impact_pct is not None:
             fill.slippage_pct = abs(out.order.price_impact_pct)
@@ -380,6 +392,9 @@ class LiveExecutor:
         pnl = proceeds - pos.cost
         fill_price = gross / tokens if tokens else 0.0
         self.db.close_position(pos.id, fill_price, proceeds, pnl, reason)
+        if self.cfg.live.close_token_accounts:  # whole balance sold: reclaim the account rent on a later tick
+            self.db.set(f"ata_close:{pos.id}", {"mint": pos.mint, "symbol": pos.symbol, "state": "todo",
+                                                "attempts": 0})
         fill.ok = True
         fill.qty = tokens
         fill.fill_price = fill_price
@@ -458,6 +473,66 @@ class LiveExecutor:
                 self.db.close_position(p.id, 0.0, 0.0, -p.cost, "balance_zero")
                 events.append(ReconcileEvent("balance_zero", p.id, p.trade_id, p.symbol, (
                     f"wallet holds 0 {p.symbol}; position closed (proceeds unknown, booked as 0)"), {"token_raw": 0}))
+        self._sweep_token_accounts()
         if events:
             self._balance_cache = None
         return events
+
+    # -- rent reclaim ------------------------------------------------------
+    def _sweep_token_accounts(self, max_attempts: int = 3) -> None:
+        """Close emptied token accounts left by full sells and credit the refunded rent to that trade's PnL
+        (its cost already included the rent). Never sends a swap, never touches a held token, never raises."""
+        rows = self.db.query("SELECT key, value FROM kv WHERE key LIKE 'ata_close:%'")
+        if not rows:
+            return
+        held = {p.mint for p in self.get_positions()} | {r["mint"] for r in self.pending_positions()}
+        for row in rows:
+            key, job = row["key"], self.db.get(row["key"])
+            pid = int(key.split(":", 1)[1])
+            try:
+                if job["state"] == "sent":
+                    state, err = self._status(job["sig"])
+                    if state == "confirmed":
+                        refund = (job["lamports"] - SIGNATURE_FEE_LAMPORTS) / LAMPORTS_PER_SOL
+                        self.db.execute("UPDATE positions SET proceeds=proceeds+?, pnl=pnl+? WHERE id=?",
+                                        (refund, refund, pid))
+                        self.db.add_event("executor", "rent_refund", f"closed {job['symbol']} token account: "
+                                          f"{refund:.6f} SOL rent back to the wallet and added to the trade's PnL",
+                                          mint=job["mint"], data={"signature": job["sig"], "position_id": pid})
+                        self.db.execute("DELETE FROM kv WHERE key=?", (key,))
+                        self._balance_cache = None
+                        continue
+                    if state == "unseen" and self.rpc.get_block_height() <= job["lvbh"]:
+                        continue  # may still land
+                    job.update(state="todo", attempts=job["attempts"] + 1, last_error=err or "expired")
+                if job["attempts"] >= max_attempts:
+                    self.db.add_event("executor", "rent_refund_failed", f"gave up closing the {job['symbol']} "
+                                      f"token account after {job['attempts']} tries ({job.get('last_error')}); "
+                                      "the rent can be reclaimed by hand", mint=job["mint"])
+                    self.db.execute("DELETE FROM kv WHERE key=?", (key,))
+                    continue
+                if job["mint"] in held:  # bought again: the account is in use
+                    self.db.execute("DELETE FROM kv WHERE key=?", (key,))
+                    continue
+                empty = [a for a in self.rpc.token_accounts(self.owner, job["mint"])
+                         if a["amount"] == 0 and a["program"] in TOKEN_PROGRAMS]
+                if not empty:  # already closed, or dust left: nothing safe to do
+                    self.db.execute("DELETE FROM kv WHERE key=?", (key,))
+                    continue
+                blockhash, lvbh = self.rpc.latest_blockhash()
+                signed = build_close_tx(self.keypair, empty, blockhash)
+                if self.cfg.live.simulate_before_send:
+                    sim_err = self.rpc.simulate(signed)
+                    if sim_err:  # e.g. Token-2022 withheld fees: account cannot close yet
+                        job.update(attempts=job["attempts"] + 1, last_error=f"simulation: {sim_err}")
+                        self.db.set(key, job)
+                        continue
+                job.update(state="sent", sig=transaction_signature(signed), lvbh=lvbh,
+                           lamports=sum(a["lamports"] for a in empty))
+                self.db.set(key, job)  # recorded before sending: an unknown outcome is re-checked, never re-sent blind
+                self.rpc.send_transaction(signed)
+            except (SourceError, KeyError, ValueError) as e:
+                log.warning("token account close for position %s: %s", pid, e)
+                job["attempts"] = job.get("attempts", 0) + 1
+                job["last_error"] = str(e)
+                self.db.set(key, job)

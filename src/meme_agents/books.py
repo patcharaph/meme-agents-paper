@@ -47,7 +47,8 @@ class BookSpec(BaseModel):
     manage_interval_s: float = 60  # mark-to-market + SL/trailing/timeout
     reentry_cooldown_minutes: float = 360  # no new entry in a symbol this soon after closing it
     side: Literal["long", "short"] = "long"
-    # short only: perp borrow/funding cost accrued while held, % of the entry notional per hour (an estimate)
+    # short only: borrow cost accrued while held, % of the entry notional per hour. Used when the venue has no
+    # live rate (data.short_borrow_pct_per_hour), or when fetching it fails and no rate was seen yet.
     borrow_fee_pct_per_hour: float = 0.0
     rules: dict[str, Any] = {}  # overrides of config.yaml trading keys (exits, sizing, paper fees, kill switch)
 
@@ -128,14 +129,43 @@ class MarketBook:
         q = self.data.quotes([pos.mint]).get(pos.mint)
         return q.price_usd if q else None
 
+    def _borrow_rate(self, sym: str, last: float | None) -> tuple[float, str]:
+        """(% per hour, source). Live venue rate if available; else the last seen rate; else the config value."""
+        live = getattr(self.data, "short_borrow_pct_per_hour", None)
+        if live is not None:
+            try:
+                return float(live(sym)), "live"
+            except Exception as e:  # noqa: BLE001 - a missing rate must not stop marking the position
+                log.warning("book %s: borrow rate for %s unavailable (%s)", self.name, sym, e)
+                if last is not None:
+                    return last, "last_seen"
+        return self.spec.borrow_fee_pct_per_hour, "config"
+
+    def _accrue_borrow(self, p) -> float:
+        """Accrued borrow cost per token since entry, integrating the (changing) hourly rate between marks.
+        Kept in kv so it survives restarts."""
+        key = f"borrow:{self.mode}:{p.id}"
+        st = self.db.get(key) or {"accrued": 0.0, "ts": p.opened_at.isoformat(), "rate": None, "source": None}
+        now = utcnow()
+        rate, source = self._borrow_rate(p.mint, st.get("rate"))
+        from datetime import datetime
+
+        hours = max((now - datetime.fromisoformat(st["ts"])).total_seconds() / 3600, 0.0)
+        st = {"accrued": st["accrued"] + p.entry_price * rate / 100 * hours, "ts": now.isoformat(),
+              "rate": rate, "source": source}
+        self.db.set(key, st)
+        return st["accrued"]
+
+    def borrow_state(self, position_id: int) -> dict | None:
+        return self.db.get(f"borrow:{self.mode}:{position_id}")
+
     def _mirror_quotes(self, positions) -> dict[str, Quote]:
         out = {}
         for p in positions:
             cover = self._cover_price(p)
             if cover is None:
                 continue
-            hours = (utcnow() - p.opened_at).total_seconds() / 3600
-            borrow = p.entry_price * self.spec.borrow_fee_pct_per_hour / 100 * hours
+            borrow = self._accrue_borrow(p)
             # floor: a mirror price at or below zero means the short lost its whole margin
             out[p.mint] = Quote(mint=p.mint, price_usd=max(2 * p.entry_price - cover - borrow, p.entry_price * 1e-6),
                                 liquidity_usd=1e12)
@@ -161,8 +191,11 @@ class MarketBook:
             if quote is None:
                 return
             price, liq = quote.price_usd, quote.liquidity_usd
-            facts = {**facts, "real_entry_price": price,
-                     "note": "short: position prices are mirror prices 2*entry - cover_price - borrow"}
+            rate, source = self._borrow_rate(sym, None)
+            facts = {**facts, "real_entry_price": price, "borrow_pct_per_hour_at_entry": rate,
+                     "borrow_rate_source": source,
+                     "note": "short: position prices are mirror prices 2*entry - cover_price - accrued borrow "
+                             "(kv borrow:<mode>:<position id>)"}
         elif d.ok and buy_price is not None:  # a venue that quotes the real route for this size (e.g. Jupiter)
             price, liq = buy_price(sym, d.size_quote), 1e12
         else:

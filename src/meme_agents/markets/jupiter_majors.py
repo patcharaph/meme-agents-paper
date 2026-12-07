@@ -6,7 +6,10 @@ actually be traded, through the route Jupiter would actually take:
 - quotes(): token -> USDC quote for a position-sized amount (marking and exits). Includes the same costs.
 So the paper book only adds what a quote leaves out: Jupiter's platform fee and the network/priority fee.
 
-Read-only market data: keyless Jupiter quote endpoint, no wallet, no signing.
+For paper shorts, short_borrow_pct_per_hour() reads the live hourly borrow rate of the matching Jupiter Perps
+market (perps-api.jup.ag pool-info; utilization-based, changes over time).
+
+Read-only market data: keyless Jupiter endpoints, no wallet, no signing.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from ..models import Quote
 from .bars import BINANCE_BASE, Bar, BinanceBars
 
 JUPITER_QUOTE_BASE = "https://lite-api.jup.ag/swap/v1"
+JUPITER_PERPS_BASE = "https://perps-api.jup.ag/v1"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 USDC_DECIMALS = 6
 
@@ -28,10 +32,12 @@ class Token:
     mint: str
     decimals: int
     signal_symbol: str  # Binance pair whose bars drive the strategy
+    perp_mint: str | None = None  # custody mint of the matching Jupiter Perps market (for borrow rates)
 
 
 TOKENS = {
-    "cbBTC": Token("cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", 8, "BTCUSDT"),
+    "cbBTC": Token("cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", 8, "BTCUSDT",
+                   perp_mint="3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh"),  # Jupiter Perps BTC (WBTC custody)
 }
 
 
@@ -40,9 +46,10 @@ class JupiterMajors:
     venue = "solana"
 
     def __init__(self, jupiter: ApiClient, binance: BinanceBars, ref_size_usd: float = 300.0,
-                 slippage_bps: int = 50):
+                 slippage_bps: int = 50, perps: ApiClient | None = None):
         self.jup = jupiter
         self.binance = binance
+        self.perps = perps
         self.ref_size_usd = ref_size_usd
         self.slippage_bps = slippage_bps
 
@@ -84,6 +91,20 @@ class JupiterMajors:
             out[s] = Quote(mint=s, price_usd=self.sell_price(s, qty), liquidity_usd=1e12)
         return out
 
+    def short_borrow_pct_per_hour(self, sym: str) -> float:
+        """Live hourly borrow rate (%) of a short on the matching Jupiter Perps market."""
+        t = self.token(sym)
+        if self.perps is None or t.perp_mint is None:
+            raise SourceError(f"no Jupiter Perps market configured for {sym}")
+        d = self.perps.get_json("/pool-info", {"mint": t.perp_mint})
+        try:
+            rate = float(d["shortBorrowRatePercent"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise SourceError(f"jupiter perps pool-info: unexpected payload {str(d)[:160]}") from e
+        if not 0 <= rate < 1:  # >= 1 %/hour would be absurd: treat as a bad payload, not a price
+            raise SourceError(f"jupiter perps pool-info: implausible short borrow rate {rate}")
+        return rate
+
     # -- signals ---------------------------------------------------------------
     def bars(self, symbol: str, interval: str, limit: int) -> list[Bar]:
         return self.binance.bars(self.token(symbol).signal_symbol, interval, limit)
@@ -100,4 +121,5 @@ class JupiterMajors:
 
 def build_jupiter_majors(per_sec: float = 1.0) -> JupiterMajors:
     return JupiterMajors(ApiClient(JUPITER_QUOTE_BASE, per_sec, max_retries=2),
-                         BinanceBars(ApiClient(BINANCE_BASE, 2.0, cache_ttl_s=60)))
+                         BinanceBars(ApiClient(BINANCE_BASE, 2.0, cache_ttl_s=60)),
+                         perps=ApiClient(JUPITER_PERPS_BASE, 1.0, cache_ttl_s=300, max_retries=1))

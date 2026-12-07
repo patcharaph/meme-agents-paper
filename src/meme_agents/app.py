@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
+from . import dashboard as dash
 from .runtime import Runtime, build_runtime, on_process_start, on_process_stop
 
 log = logging.getLogger(__name__)
@@ -32,26 +33,28 @@ def state(rt: Runtime) -> dict:
     db, mode = rt.db, rt.mode
     eq = rt.executor.get_equity()
     summary = rt.summary()
-    positions = [
-        {**p.__dict__, "opened_at": p.opened_at.isoformat(), "market_value": p.market_value,
-         "unrealized_pnl": p.market_value - p.cost}
-        for p in rt.executor.get_positions()
-    ]
+    closed = db.closed_positions(mode)
     return {
         "summary": summary,
         "equity": eq.__dict__,
-        "positions": positions,
-        "closed": db.closed_positions(mode, limit=200),
+        "overview": dash.overview(rt, summary, eq),
+        "stats": dash.trade_stats(closed),
+        "daily_pnl": dash.daily_pnl(closed, db.daily_last_equity(mode), summary["starting_equity"]),
+        "system": dash.system_view(rt),
+        "positions": dash.positions_view(rt),
+        "closed": dash.closed_view(rt, closed[:500]),
         "orders": db.recent_orders(200),
         "trades": [_jsonish(t, "rug_json") for t in db.recent_trades(100)],
         "events": [_jsonish(e, "data_json") for e in db.recent_events(150)],
-        "equity_series": db.equity_series(mode, limit=1500),
+        "equity_series": db.equity_series_sampled(mode),
         "config": {
             "max_position_pct": rt.orchestrator.sizer.max_position_pct,
             "max_open_positions": rt.cfg.max_open_positions,
             "stop_loss_pct": rt.cfg.stop_loss_pct,
             "take_profit_pct": rt.cfg.take_profit_pct,
             "trailing_stop_pct": rt.cfg.trailing_stop_pct,
+            "trailing_activate_pct": rt.cfg.trailing_activate_pct,
+            "max_hold_minutes": rt.cfg.max_hold_minutes,
             "max_slippage_pct": rt.cfg.max_slippage_pct,
             "daily_loss_kill_switch_pct": rt.cfg.daily_loss_kill_switch_pct,
         },

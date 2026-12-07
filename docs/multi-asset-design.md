@@ -98,3 +98,31 @@ second adapter exists, so this round touches no executor or scanner code.
    It trades 24/7 like today, can reuse the USD quote and price-feed style, and has no market-hours or
    settlement rules. Stocks, ETFs and gold need trading hours, a broker API and THB/USD conversion. FX
    needs leverage controls and should come last.
+
+## Round 2: market books (BTC/ETH, gold, ETFs)
+
+The owner chose **BTC/ETH, gold and ETFs** (7 Dec 2026). This round runs them as **paper books** next to the
+meme bot. It does not add a live venue.
+
+| Book | Market (`markets/bars.py`) | Symbols | Data | Hours |
+|---|---|---|---|---|
+| `majors` | `crypto_majors` | BTCUSDT, ETHUSDT | Binance public market data (`data-api.binance.vision`), no key | 24/7 |
+| `gold_etf` | `us_etf` | GLD (gold), SPY, QQQ | Yahoo Finance chart endpoint (unofficial), no key | NYSE regular session from Yahoo's `currentTradingPeriod`; no entries **or exits** outside it |
+
+* **Strategy** (`strategies/trend.py`): trend-following on **closed** 1h bars. Entry: fast EMA (20) above slow EMA (50),
+  close above the slow EMA, and close at or above the high of the previous 24 bars. Exit: the shared SL / trailing /
+  timeout rules, plus the last close falling below the slow EMA. A paper baseline, not an optimised system.
+* **Books** (`books.py`): each is a `PaperExecutor` in mode `book:<name>` with its own cash, positions, equity,
+  **kill switch**, exits and fees (`config.yaml → books.<name>.rules`, merged like shadows; plumbing keys refused).
+  A symbol is not re-entered for 6 h after a close.
+* **Isolation:** books run in **their own thread**, so a slow or failing data API cannot delay the meme bot's exits.
+  They send no alerts, write no agent events or orders, are ignored by the main cooldowns, and any exception is
+  logged and swallowed. **Always paper**: there is no live code path for books, and `LIVE_APPROVED_MARKETS` is unchanged.
+* **Dashboard:** "Other markets (paper books)" table (equity, P/L, win %, max DD, open, exits, kill switch).
+
+Still open, for later rounds:
+1. **Central portfolio risk** (caps per asset class across books, a portfolio-wide drawdown stop). Today each book
+   has its own caps and kill switch, which already bounds each one.
+2. **A live venue** for these assets is the owner's decision: an exchange or broker API key (only in `.env`),
+   a live executor per venue, and its own hard ceilings in `safety.py`. Options to weigh then: a crypto exchange
+   for BTC/ETH, a broker for gold/ETFs, or tokenized versions on Solana through the existing Jupiter executor.

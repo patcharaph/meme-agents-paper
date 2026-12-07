@@ -1,0 +1,200 @@
+"""Market books: BTC/ETH and gold/ETF as separate paper portfolios with a trend strategy."""
+
+from datetime import timedelta
+
+import httpx
+import pytest
+
+from helpers import paper_runtime
+from meme_agents.books import BookSpec, MarketBook, build_books
+from meme_agents.config import RiskConfig
+from meme_agents.executors.paper import PaperExecutor
+from meme_agents.http import ApiClient, SourceError
+from meme_agents.markets.bars import Bar, BinanceBars, YahooBars
+from meme_agents.models import Quote, utcnow
+from meme_agents.strategies.trend import TrendConfig, entry_signal, trend_broken
+
+ST = TrendConfig(interval="1h", fast_ema=3, slow_ema=6, breakout_bars=5)
+
+
+def bars_from(closes):
+    t0 = utcnow() - timedelta(hours=len(closes) + 1)
+    return [Bar(t0 + timedelta(hours=i), c, c * 1.001, c * 0.999, c) for i, c in enumerate(closes)]
+
+
+RISING = [100 + i for i in range(30)]
+FALLING = [130 - i for i in range(30)]
+
+
+class FakeBars:
+    name, venue = "fake", "fakex"
+
+    def __init__(self, series, prices, open_=True):
+        self.series, self.prices, self.open_ = series, prices, open_
+        self.fail = False
+
+    def bars(self, symbol, interval, limit):
+        if self.fail:
+            raise SourceError("down")
+        return bars_from(self.series[symbol])[-limit:]
+
+    def quotes(self, symbols):
+        return {s: Quote(mint=s, price_usd=self.prices[s], liquidity_usd=1e12) for s in symbols if s in self.prices}
+
+    def is_open(self, now=None):
+        return self.open_
+
+    def display(self, s):
+        return s.replace("USDT", "")
+
+    def asset_class(self, s):
+        return "gold" if s == "GLD" else "crypto_major"
+
+
+def book(db, data, **rules):
+    base = RiskConfig(books={})
+    rules = {"max_position_pct": 30, "max_open_positions": 2, "stop_loss_pct": 4, "take_profit_pct": 0,
+             "trailing_stop_pct": 5, "trailing_activate_pct": 4, "trailing_floor_pct": 1, **rules}
+    from meme_agents.shadow import shadow_config
+
+    spec = BookSpec(market="crypto_majors", symbols=list(data.series), strategy=ST, rules=rules)
+    return MarketBook("t", spec, shadow_config(base, "t", rules), db, data, clock=lambda: 0.0)
+
+
+def test_trend_signal():
+    assert entry_signal(bars_from(RISING), ST)[0]
+    assert not entry_signal(bars_from(FALLING), ST)[0]
+    assert not entry_signal(bars_from(RISING[:5]), ST)[0]  # not enough history
+    assert trend_broken(bars_from(FALLING), ST) and not trend_broken(bars_from(RISING), ST)
+    with pytest.raises(ValueError):
+        TrendConfig(fast_ema=50, slow_ema=20)
+
+
+def test_book_enters_on_signal_in_its_own_paper_book(db):
+    data = FakeBars({"BTCUSDT": RISING, "ETHUSDT": FALLING}, {"BTCUSDT": 130.0, "ETHUSDT": 101.0})
+    b = book(db, data)
+    b.scan()
+    (pos,) = b.executor.get_positions()
+    assert pos.mint == "BTCUSDT" and b.mode == "book:t"
+    t = db.trade(pos.trade_id)
+    assert t["asset_class"] == "crypto_major" and t["venue"] == "fakex" and "breakout" in t["reason_text"]
+    assert pos.cost == pytest.approx(300, rel=0.01)  # 30% of 1000
+    assert db.open_positions("paper") == [] and db.recent_trades(mode="paper") == []
+    b.scan()  # already held: no second position
+    assert len(b.executor.get_positions()) == 1
+
+
+def test_book_exits_on_stop_loss_only_while_market_open(db):
+    data = FakeBars({"GLD": RISING}, {"GLD": 130.0})
+    b = book(db, data)
+    b.scan()
+    data.prices["GLD"] = 120.0  # -7.7% < -4% stop
+    data.open_ = False
+    b.manage()
+    assert len(b.executor.get_positions()) == 1  # exchange closed: marked, not sold
+    data.open_ = True
+    b.manage()
+    assert b.executor.get_positions() == []
+    assert db.closed_positions("book:t")[0]["close_reason"] == "sl"
+
+
+def test_book_closes_on_trend_break_and_cools_down(db):
+    data = FakeBars({"BTCUSDT": RISING}, {"BTCUSDT": 130.0})
+    b = book(db, data)
+    b.scan()
+    data.series["BTCUSDT"] = FALLING
+    b.scan()
+    assert db.closed_positions("book:t")[0]["close_reason"] == "scanner_invalidated"
+    data.series["BTCUSDT"] = RISING
+    b.scan()  # signal again, but inside the re-entry cooldown
+    assert b.executor.get_positions() == []
+
+
+def test_book_kill_switch_closes_and_blocks(db):
+    data = FakeBars({"BTCUSDT": RISING}, {"BTCUSDT": 130.0})
+    b = book(db, data, daily_loss_kill_switch_pct=5, stop_loss_pct=50)
+    b.scan()
+    b.manage()  # first snapshot of the day = the daily baseline
+    data.prices["BTCUSDT"] = 70.0  # position -46% (inside the 50% stop) -> book equity about -14%
+    b.manage()
+    assert b.kill.active and b.executor.get_positions() == []
+    assert db.closed_positions("book:t")[0]["close_reason"] == "kill_switch"
+    data.prices["BTCUSDT"] = 130.0
+    b.scan()
+    assert b.executor.get_positions() == []
+
+
+def test_books_are_always_paper_and_refuse_plumbing(db):
+    base = RiskConfig(mode="live", books={"m": {"market": "crypto_majors", "symbols": ["BTCUSDT"]}})
+    (b,) = build_books(base, db, {"crypto_majors": FakeBars({"BTCUSDT": RISING}, {})})
+    assert isinstance(b.executor, PaperExecutor) and b.cfg.mode == "paper" and b.cfg.books == {}
+    bad = RiskConfig(books={"m": {"market": "crypto_majors", "symbols": ["X"], "rules": {"live": {}}}})
+    with pytest.raises(ValueError, match="may not override"):
+        build_books(bad, db, {"crypto_majors": FakeBars({}, {})})
+    with pytest.raises(KeyError):
+        build_books(RiskConfig(books={"m": {"market": "forex", "symbols": ["X"]}}), db)
+
+
+def test_a_failing_book_never_breaks_the_main_bot(settings, cfg, db, notifier):
+    data = FakeBars({"BTCUSDT": RISING}, {"BTCUSDT": 130.0})
+    cfg.books = {"m": {"market": "crypto_majors", "symbols": ["BTCUSDT"]}}
+    rt, *_ = paper_runtime(settings, cfg, db, notifier)
+    rt.orchestrator.books = build_books(cfg, db, {"crypto_majors": data})
+    data.fail = True
+    rt.orchestrator.tick_books()  # SourceError swallowed
+    rt.orchestrator.books[0].scan = lambda: 1 / 0
+    rt.orchestrator.tick_books()  # any exception swallowed
+    rt.orchestrator.manage_once()  # the main loop never calls books
+
+
+def test_dashboard_lists_books(settings, cfg, db, notifier):
+    from fastapi.testclient import TestClient
+
+    from meme_agents.app import create_app
+
+    cfg.books = {"majors": {"market": "crypto_majors", "symbols": ["BTCUSDT"], "strategy": ST.model_dump()}}
+    rt, *_ = paper_runtime(settings, cfg, db, notifier)
+    rt.orchestrator.books = build_books(cfg, db, {"crypto_majors": FakeBars({"BTCUSDT": RISING}, {"BTCUSDT": 130.0})})
+    rt.orchestrator.books[0].scan()
+    with TestClient(create_app(rt, run_worker=False)) as client:
+        (b,) = client.get("/api/state").json()["books"]
+        assert b["name"] == "majors" and b["open_positions"] == 1 and b["symbols"] == ["BTC"]
+        assert "Other markets" in client.get("/").text
+
+
+# -- data sources (HTTP mocked) -------------------------------------------------
+def _client(handler, base="https://x"):
+    return ApiClient(base, 1000, transport=httpx.MockTransport(handler), max_retries=0)
+
+
+def test_binance_returns_only_closed_bars():
+    now_ms = int(utcnow().timestamp() // 3600 * 3600 * 1000)  # start of the current (forming) hour
+
+    def handler(req):
+        if req.url.path == "/api/v3/klines":
+            rows = [[now_ms - 3600_000 * k, "1", "2", "0.5", str(10 - k), "0"] for k in (2, 1, 0)]
+            return httpx.Response(200, json=rows)
+        return httpx.Response(200, json={"symbol": "BTCUSDT", "price": "123.5"})
+
+    src = BinanceBars(_client(handler))
+    bars = src.bars("BTCUSDT", "1h", 10)
+    assert [b.close for b in bars] == [8.0, 9.0]  # the forming bar (close 10) is dropped
+    assert src.quotes(["BTCUSDT"])["BTCUSDT"].price_usd == 123.5
+    assert src.display("ETHUSDT") == "ETH" and src.asset_class("BTCUSDT") == "crypto_major"
+
+
+def test_yahoo_bars_skip_gaps_and_use_session_hours():
+    now = int(utcnow().timestamp())
+    payload = {"chart": {"result": [{
+        "meta": {"regularMarketPrice": 300.5, "currentTradingPeriod": {"regular": {"start": now - 600, "end": now + 600}}},
+        "timestamp": [now - 3 * 3600, now - 2 * 3600, now - 1800],
+        "indicators": {"quote": [{"open": [1, None, 3], "high": [1, 2, 3], "low": [1, 2, 3], "close": [1, 2, 3]}]},
+    }]}}
+    src = YahooBars(_client(lambda req: httpx.Response(200, json=payload)))
+    assert [b.close for b in src.bars("GLD", "1h", 10)] == [1.0]  # null gap skipped, forming bar dropped
+    assert src.quotes(["GLD"])["GLD"].price_usd == 300.5
+    assert src.is_open() is True
+    assert src.asset_class("GLD") == "gold" and src.asset_class("SPY") == "etf"
+    bad = YahooBars(_client(lambda req: httpx.Response(200, json={"chart": {"result": None}})))
+    with pytest.raises(SourceError):
+        bad.bars("GLD", "1h", 5)

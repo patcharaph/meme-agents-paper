@@ -19,6 +19,7 @@ stop_loss_pct: 15
 take_profit_pct: 50
 trailing_stop_pct: 12       # 0 or null disables
 trailing_activate_pct: 15   # trailing arms once price is +15% over entry
+trailing_floor_pct: 3       # once armed, the trailing stop never sits below entry +3% (covers ~1.4% round-trip costs)
 max_hold_minutes: 240       # time exit ("timeout"); null disables
 max_slippage_pct: 2         # entries: paper fills and live quotes above this are refused (live hard max 5)
 max_exit_slippage_pct: 15   # exits (SL/TP/trailing/timeout/kill switch): wider so stops can fill (live hard max 25)

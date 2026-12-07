@@ -368,7 +368,7 @@ function render(s) {
   const rules = [];
   if (cfg.stop_loss_pct) rules.push(`SL −${cfg.stop_loss_pct}%`);
   if (cfg.take_profit_pct) rules.push(`TP +${cfg.take_profit_pct}%`);
-  if (cfg.trailing_stop_pct) rules.push(`trail ${cfg.trailing_stop_pct}% after +${cfg.trailing_activate_pct}%`);
+  if (cfg.trailing_stop_pct) rules.push(`trail ${cfg.trailing_stop_pct}% after +${cfg.trailing_activate_pct}%${cfg.trailing_floor_pct ? `, floor +${cfg.trailing_floor_pct}%` : ""}`);
   if (cfg.max_hold_minutes) rules.push(`timeout ${dur(cfg.max_hold_minutes)}`);
   $("rules").textContent = rules.join(" · ");
 

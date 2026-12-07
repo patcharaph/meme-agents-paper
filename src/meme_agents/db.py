@@ -101,6 +101,17 @@ CREATE TABLE IF NOT EXISTS equity_snapshots (
     positions_value REAL NOT NULL
 );
 
+-- every price the bot saw for a position, in the position's quote units. Recorded while it is open and for
+-- a while after it closes (config watch_after_close_minutes), so replay can test exit rules that hold longer.
+CREATE TABLE IF NOT EXISTS price_ticks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    position_id INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    price REAL NOT NULL,
+    liquidity_usd REAL
+);
+CREATE INDEX IF NOT EXISTS idx_ticks_position ON price_ticks(position_id, id);
+
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -348,6 +359,24 @@ class Database:
             " (SELECT MAX(id) FROM equity_snapshots WHERE mode=? GROUP BY date(ts, '+7 hours')) ORDER BY id",
             (mode,),
         )
+
+    # -- price ticks (replay) ---------------------------------------------
+    def add_ticks(self, rows: list[tuple[int, float, float | None]]) -> None:
+        """rows: (position_id, price, liquidity_usd), all stamped now."""
+        if not rows:
+            return
+        now = _iso(utcnow())
+        with self._lock:
+            self._conn.executemany("INSERT INTO price_ticks(position_id,ts,price,liquidity_usd) VALUES(?,?,?,?)",
+                                   [(pid, now, price, liq) for pid, price, liq in rows])
+
+    def ticks(self, position_id: int) -> list[dict]:
+        return self.query("SELECT ts, price FROM price_ticks WHERE position_id=? ORDER BY id", (position_id,))
+
+    def watched_closed_positions(self, mode: str, since: datetime) -> list[dict]:
+        """Closed positions still inside their post-close watch window (opened at/after `since`)."""
+        return self.query("SELECT id, mint, symbol FROM positions WHERE mode=? AND status='closed' AND opened_at>=?",
+                          (mode, _iso(since)))
 
     # -- process starts (crash-loop detection) ---------------------------
     def record_start(self, mode: str) -> None:

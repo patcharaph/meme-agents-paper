@@ -44,6 +44,10 @@ class PaperExecutor:
     def price_of(self, c: Candidate) -> float:
         return c.price_usd
 
+    def quote_price(self, q: Quote) -> float:
+        """A price observation in this executor's quote units (USD per token)."""
+        return q.price_usd
+
     def mark_to_market(self, quotes: dict[str, Quote]) -> None:
         for p in self.get_positions():
             q = quotes.get(p.mint)

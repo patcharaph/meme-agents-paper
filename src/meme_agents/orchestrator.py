@@ -129,17 +129,22 @@ class Orchestrator:
                 kind = "critical_balance_zero" if ev.kind == "balance_zero" else f"live_{ev.kind}"
                 self.notifier.send(kind, ev.message)
         positions = self.executor.get_positions()
-        if positions:
+        watched = self._watched()
+        if positions or watched:
+            mints = list(dict.fromkeys([p.mint for p in positions] + [w["mint"] for w in watched]))
             try:
-                quotes = self.price_feed.quotes([p.mint for p in positions])
+                quotes = self.price_feed.quotes(mints)
             except SourceError as e:
-                self.logger.error("executor", f"price feed unavailable, positions not marked this round: {e}")
+                if positions:
+                    self.logger.error("executor", f"price feed unavailable, positions not marked this round: {e}")
                 quotes = None
             if quotes is not None:
                 missing = [p.symbol for p in positions if p.mint not in quotes]
                 if missing:
                     self.logger.error("executor", f"no price for {missing}; keeping last mark")
-                self.executor.mark_to_market(quotes)
+                if positions:
+                    self.executor.mark_to_market(quotes)
+                self._record_ticks(positions, watched, quotes)
 
         eq = self.executor.get_equity()
         self.db.snapshot_equity(self.executor.mode, eq.equity, eq.cash, eq.positions_value)
@@ -166,6 +171,26 @@ class Orchestrator:
         if closed_any:  # realised fees/slippage show up in the equity curve immediately
             eq = self.executor.get_equity()
             self.db.snapshot_equity(self.executor.mode, eq.equity, eq.cash, eq.positions_value)
+
+    # -- price ticks for replay ----------------------------------------------
+    def _watched(self) -> list[dict]:
+        mins = self.cfg.watch_after_close_minutes
+        if not mins:
+            return []
+        return self.db.watched_closed_positions(self.executor.mode, utcnow() - timedelta(minutes=mins))
+
+    def _record_ticks(self, positions, watched: list[dict], quotes: dict[str, Quote]) -> None:
+        """Data only: a failure here must never affect trading."""
+        qp = getattr(self.executor, "quote_price", None)
+        if qp is None:
+            return
+        try:
+            rows = [(p.id, qp(quotes[p.mint]), quotes[p.mint].liquidity_usd) for p in positions if p.mint in quotes]
+            rows += [(w["id"], qp(quotes[w["mint"]]), quotes[w["mint"]].liquidity_usd) for w in watched
+                     if w["mint"] in quotes]
+            self.db.add_ticks([r for r in rows if r[1] > 0])
+        except Exception:  # noqa: BLE001
+            log.exception("could not record price ticks")
 
     def close_position(self, position_id: int, reason: str) -> bool:
         pos = next((p for p in self.executor.get_positions() if p.id == position_id), None)

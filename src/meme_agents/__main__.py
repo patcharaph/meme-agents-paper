@@ -1,4 +1,4 @@
-"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|alert KIND MESSAGE]"""
+"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|alert KIND MESSAGE]"""
 
 from __future__ import annotations
 
@@ -21,6 +21,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check-live", help="run the live start gate and exit (no trading)")
     sub.add_parser("reset-kill-switch", help="owner action on the VPS: re-arm trading after a kill switch")
     sub.add_parser("write-summary", help="write reports/daily-summary.json now")
+    r = sub.add_parser("replay", help="replay exit-rule variants over recorded price ticks (read-only)")
+    r.add_argument("--variant", "-v", action="append", default=[],
+                   help="name:key=value,... e.g. 'wide:trailing_stop_pct=20,trailing_activate_pct=25'")
+    r.add_argument("--mode", default=None, help="paper|live (default: the configured mode)")
     a = sub.add_parser("alert", help="send an alert through the configured channels (used by watchdog)")
     a.add_argument("kind")
     a.add_argument("message")
@@ -37,6 +41,23 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_risk_config(st.config_path, st)
         ok = build_notifier(st, list(cfg.alerts.channels), cfg.mode).send(args.kind, args.message)
         return 0 if ok else 1
+
+    if cmd == "replay":  # read-only: never builds an executor, never touches the wallet
+        from .config import Settings, load_risk_config
+        from .db import Database
+        from .replay import format_table, parse_variant, run
+
+        st = Settings()
+        base = load_risk_config(st.config_path, st)
+        variants = {"current": base}
+        try:
+            variants.update(parse_variant(v, base) for v in args.variant)
+        except ValueError as e:
+            print(f"bad --variant: {e}", file=sys.stderr)
+            return 2
+        results, skipped = run(Database(st.db_path), args.mode or base.mode, variants)
+        print(format_table(results, skipped))
+        return 0
 
     from .runtime import build_runtime
 

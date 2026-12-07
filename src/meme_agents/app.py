@@ -54,6 +54,7 @@ def state(rt: Runtime) -> dict:
             "take_profit_pct": rt.cfg.take_profit_pct,
             "trailing_stop_pct": rt.cfg.trailing_stop_pct,
             "trailing_activate_pct": rt.cfg.trailing_activate_pct,
+            "trailing_floor_pct": rt.cfg.trailing_floor_pct,
             "max_hold_minutes": rt.cfg.max_hold_minutes,
             "max_slippage_pct": rt.cfg.max_slippage_pct,
             "daily_loss_kill_switch_pct": rt.cfg.daily_loss_kill_switch_pct,

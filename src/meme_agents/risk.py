@@ -16,10 +16,9 @@ def evaluate_exit(pos: Position, cfg: RiskConfig, now: datetime | None = None) -
         return None
     if cfg.stop_loss_pct and price <= entry * (1 - cfg.stop_loss_pct / 100):
         return CloseReason.SL
-    if cfg.trailing_stop_pct:
-        armed = pos.high_water >= entry * (1 + cfg.trailing_activate_pct / 100)
-        if armed and price <= pos.high_water * (1 - cfg.trailing_stop_pct / 100):
-            return CloseReason.TRAILING_STOP
+    stop = trailing_stop_price(entry, pos.high_water, cfg)
+    if stop is not None and price <= stop:
+        return CloseReason.TRAILING_STOP
     if cfg.take_profit_pct and price >= entry * (1 + cfg.take_profit_pct / 100):
         return CloseReason.TP
     if cfg.max_hold_minutes:
@@ -27,6 +26,22 @@ def evaluate_exit(pos: Position, cfg: RiskConfig, now: datetime | None = None) -
         if held >= cfg.max_hold_minutes:
             return CloseReason.TIMEOUT
     return None
+
+
+def trailing_stop_price(entry: float, high_water: float, cfg: RiskConfig) -> float | None:
+    """The trailing stop level, or None while it is disabled or not yet armed.
+
+    stop = max(high_water * (1 - trailing_stop_pct), entry * (1 + trailing_floor_pct)): the floor keeps an
+    armed trade from closing at roughly break-even, which fees and slippage turn into a small loss.
+    """
+    if not cfg.trailing_stop_pct or entry <= 0:
+        return None
+    if high_water < entry * (1 + cfg.trailing_activate_pct / 100):
+        return None
+    stop = high_water * (1 - cfg.trailing_stop_pct / 100)
+    if cfg.trailing_floor_pct:
+        stop = max(stop, entry * (1 + cfg.trailing_floor_pct / 100))
+    return stop
 
 
 def bangkok_date(now: datetime | None = None) -> str:

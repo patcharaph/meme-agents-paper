@@ -101,6 +101,29 @@ def test_trailing_can_be_disabled(cfg):
     assert evaluate_exit(pos(last=1.20, hw=1.40), cfg) is None
 
 
+
+def test_trailing_floor_locks_a_small_profit_once_armed(cfg):
+    from meme_agents.risk import trailing_stop_price
+    cfg.trailing_stop_pct, cfg.trailing_activate_pct, cfg.trailing_floor_pct = 12, 15, 3
+    # high +15.2%: plain trail would sit at 1.152*0.88 = 1.0138 (break-even after costs); floor lifts it to 1.03
+    assert trailing_stop_price(1.0, 1.152, cfg) == pytest.approx(1.03)
+    assert evaluate_exit(pos(last=1.025, hw=1.152), cfg) == CloseReason.TRAILING_STOP
+    assert evaluate_exit(pos(last=1.035, hw=1.152), cfg) is None
+    # bigger run: the trail is above the floor and wins
+    assert trailing_stop_price(1.0, 1.40, cfg) == pytest.approx(1.232)
+    # not armed yet: no trailing stop, floor does nothing
+    assert trailing_stop_price(1.0, 1.10, cfg) is None
+    assert evaluate_exit(pos(last=1.01, hw=1.10), cfg) is None
+    cfg.trailing_floor_pct = 0  # off -> old behaviour
+    assert trailing_stop_price(1.0, 1.152, cfg) == pytest.approx(1.01376)
+
+
+def test_trailing_floor_must_sit_below_activation():
+    from meme_agents.config import RiskConfig
+    with pytest.raises(ValueError, match="trailing_floor_pct"):
+        RiskConfig(trailing_activate_pct=15, trailing_floor_pct=15)
+    assert RiskConfig(trailing_activate_pct=15, trailing_floor_pct=3).trailing_floor_pct == 3
+
 def test_mark_to_market_tracks_high_water(db, cfg):
     ex = PaperExecutor(db, cfg)
     f = ex.open(intent(make_candidate(price=1.0), 50))

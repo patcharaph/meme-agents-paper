@@ -10,7 +10,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 TIMEZONE = "Asia/Bangkok"
@@ -112,6 +112,7 @@ class RiskConfig(_Strict):
     take_profit_pct: float = 50
     trailing_stop_pct: float | None = 12  # 0/None disables
     trailing_activate_pct: float = 15  # trailing arms once price is this % above entry
+    trailing_floor_pct: float = 0  # once armed, the trailing stop never sits below entry + this % (0 = off)
     max_hold_minutes: float | None = 240  # time exit ("timeout"); None disables
     max_slippage_pct: float = 2  # entries (and the paper/live quote cap for opens)
     max_exit_slippage_pct: float = 15  # exits: a stop loss that cannot fill is worse than a bad fill
@@ -128,6 +129,13 @@ class RiskConfig(_Strict):
     live: LiveConfig = LiveConfig()
     rate_limits: RateLimits = RateLimits()
     alerts: AlertsConfig = AlertsConfig()
+
+    @model_validator(mode="after")
+    def _trailing_floor_below_activation(self) -> "RiskConfig":
+        if self.trailing_floor_pct and self.trailing_floor_pct >= self.trailing_activate_pct:
+            raise ValueError(f"trailing_floor_pct {self.trailing_floor_pct} must be below trailing_activate_pct "
+                             f"{self.trailing_activate_pct}, or every trade would exit the moment trailing arms")
+        return self
 
 
 def effective_max_position_pct(cfg: "RiskConfig") -> float | None:

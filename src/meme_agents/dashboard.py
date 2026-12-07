@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .config import TZ
 from .http import redact
 from .models import utcnow
+from .risk import trailing_stop_price
 
 if TYPE_CHECKING:  # pragma: no cover
     from .runtime import Runtime
@@ -98,12 +99,11 @@ def daily_pnl(closed: list[dict], daily_equity: list[dict], starting_equity: flo
 
 def _exit_levels(p: dict, cfg) -> dict[str, float | None]:
     entry, hw = p["entry_price"], p["high_water"]
-    trail_armed = bool(cfg.trailing_stop_pct) and hw >= entry * (1 + cfg.trailing_activate_pct / 100)
     return {
         "sl_price": entry * (1 - cfg.stop_loss_pct / 100) if cfg.stop_loss_pct else None,
         "tp_price": entry * (1 + cfg.take_profit_pct / 100) if cfg.take_profit_pct else None,
         "trail_arm_price": entry * (1 + cfg.trailing_activate_pct / 100) if cfg.trailing_stop_pct else None,
-        "trail_stop_price": hw * (1 - cfg.trailing_stop_pct / 100) if trail_armed else None,
+        "trail_stop_price": trailing_stop_price(entry, hw, cfg),
         "timeout_minutes": cfg.max_hold_minutes,
     }
 

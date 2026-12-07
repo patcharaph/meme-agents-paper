@@ -131,6 +131,9 @@ class RiskConfig(_Strict):
     total_loss_kill_switch_pct: float | None = 50  # cumulative loss from starting equity; None disables
     kill_switch_close_positions: bool = True
     scan_interval_s: float = 60
+    # keep recording prices of a closed position until this long after it OPENED (replay data for rules that would
+    # have held longer). Default: a little past max_hold_minutes. 0 disables post-close recording.
+    watch_after_close_minutes: float = 300
     mark_interval_s: float = 20
     paper: PaperFillConfig = PaperFillConfig()
     scanner: ScannerConfig = ScannerConfig()

@@ -89,6 +89,10 @@ class LiveExecutor:
     def price_of(self, c: Candidate) -> float:
         return c.price_usd / self.sol_usd()
 
+    def quote_price(self, q: Quote) -> float:
+        """A price observation in this executor's quote units (SOL per token)."""
+        return q.price_usd / (self._sol_usd or self.sol_usd())
+
     def mark_to_market(self, quotes: dict[str, Quote]) -> None:
         self._sol_usd = self._sol_usd_fn()  # refresh once per tick
         for p in self.get_positions():

@@ -150,6 +150,11 @@
     <div class="tiles" id="stats"></div>
   </section>
 
+  <section id="booksec" style="display:none">
+    <div class="h2row"><h2>Other markets (paper books)</h2><span class="muted" style="font-size:12px">BTC/ETH, gold and ETFs: separate paper portfolios, trend strategy on 1h bars</span></div>
+    <div class="tablewrap"><table id="books"></table></div>
+  </section>
+
   <section id="shadowsec" style="display:none">
     <div class="h2row"><h2>Shadow portfolios (paper A/B, same candidates)</h2><span class="muted" style="font-size:12px">compare against the main book above</span></div>
     <div class="tablewrap"><table id="shadows"></table></div>
@@ -396,20 +401,26 @@ function render(s) {
 
   renderHistory(s);
   renderSystem(s);
+  const bookCols = [
+    {label: "Book", key: "name"}, {label: "Equity", key: "equity", num: 1}, {label: "P/L", key: "pnl_total", num: 1},
+    {label: "P/L %", key: "pnl_total_pct", num: 1}, {label: "Trades", key: "trades", num: 1}, {label: "Win %", key: "win_rate", num: 1},
+    {label: "Max DD %", key: "max_drawdown", num: 1}, {label: "Open", key: "open_positions", num: 1}, {label: "Exits", cls: "hide-sm"},
+  ];
+  const bookRow = b => `<tr><td><b>${esc(b.name)}</b>${b.symbols ? ` <span class="muted">${esc(b.symbols.join(" "))}</span>` : ""}${b.kill_switch ? ` ${tag("kill_switch")}` : ""}</td>
+      <td class="num">${fix(b.equity, 2)}</td><td class="num">${signed(b.pnl_total)}</td>
+      <td class="num">${pct(b.pnl_total_pct)}</td><td class="num">${b.trades}</td><td class="num">${isNum(b.win_rate) ? fix(b.win_rate, 1) + "%" : "–"}</td>
+      <td class="num down">${fix(b.max_drawdown, 2)}</td><td class="num">${b.open_positions}</td>
+      <td class="hide-sm">${Object.entries(b.exits || {}).map(([k, v]) => `${tag(k)} ${v}`).join(" ")}</td></tr>`;
+  const bk = s.books || [];
+  $("booksec").style.display = bk.length ? "" : "none";
+  if (bk.length) sortable("books", bookCols, bk, bookRow);
   const sh = s.shadows || [];
   $("shadowsec").style.display = sh.length ? "" : "none";
   if (sh.length) {
     const mainRow = {name: "main (" + m.mode + ")", equity: m.equity, pnl_total: m.pnl_total, pnl_total_pct: o.pnl_total_pct,
       trades: st.trades ?? m.trades, wins: st.wins ?? m.wins, win_rate: st.win_rate ?? m.win_rate, open_positions: m.open_positions,
       max_drawdown: m.max_drawdown, exits: {}};
-    sortable("shadows", [
-      {label: "Book", key: "name"}, {label: "Equity", key: "equity", num: 1}, {label: "P/L", key: "pnl_total", num: 1},
-      {label: "P/L %", key: "pnl_total_pct", num: 1}, {label: "Trades", key: "trades", num: 1}, {label: "Win %", key: "win_rate", num: 1},
-      {label: "Max DD %", key: "max_drawdown", num: 1}, {label: "Open", key: "open_positions", num: 1}, {label: "Exits", cls: "hide-sm"},
-    ], [mainRow, ...sh], b => `<tr><td><b>${esc(b.name)}</b></td><td class="num">${fix(b.equity, 2)}</td><td class="num">${signed(b.pnl_total)}</td>
-      <td class="num">${pct(b.pnl_total_pct)}</td><td class="num">${b.trades}</td><td class="num">${isNum(b.win_rate) ? fix(b.win_rate, 1) + "%" : "–"}</td>
-      <td class="num down">${fix(b.max_drawdown, 2)}</td><td class="num">${b.open_positions}</td>
-      <td class="hide-sm">${Object.entries(b.exits || {}).map(([k, v]) => `${tag(k)} ${v}`).join(" ")}</td></tr>`);
+    sortable("shadows", bookCols, [mainRow, ...sh], bookRow);
   }
 
   $("events").innerHTML = s.events.map(e =>

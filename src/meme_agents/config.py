@@ -143,6 +143,8 @@ class RiskConfig(_Strict):
     alerts: AlertsConfig = AlertsConfig()
     # shadow portfolios: name -> overrides of the keys above (always paper; see shadow.py)
     shadows: dict[str, dict] = {}
+    # market books: other asset classes as separate paper portfolios (always paper; see books.py)
+    books: dict[str, dict] = {}
 
     @model_validator(mode="after")
     def _trailing_floor_below_activation(self) -> "RiskConfig":

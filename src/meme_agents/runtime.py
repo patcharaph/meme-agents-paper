@@ -44,6 +44,7 @@ class Runtime:
     market: MarketAdapter | None = None
     stop_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
+    books_thread: threading.Thread | None = None
     heartbeat: float | None = None  # monotonic time of the last completed worker loop
 
     @property
@@ -65,6 +66,14 @@ class Runtime:
     def start_worker(self) -> None:
         self.thread = threading.Thread(target=self._loop, name="pipeline", daemon=True)
         self.thread.start()
+        if self.orchestrator.books:
+            self.books_thread = threading.Thread(target=self._books_loop, name="books", daemon=True)
+            self.books_thread.start()
+
+    def _books_loop(self) -> None:
+        while not self.stop_event.is_set():
+            self.orchestrator.tick_books()  # swallows its own errors
+            self.stop_event.wait(5.0)
 
     def _loop(self) -> None:
         next_scan = next_mark = next_report = 0.0
@@ -93,8 +102,9 @@ class Runtime:
 
     def stop(self) -> None:
         self.stop_event.set()
-        if self.thread:
-            self.thread.join(timeout=30)
+        for t in (self.thread, self.books_thread):
+            if t:
+                t.join(timeout=30)
 
 
 def make_reason_writer(settings: Settings) -> ReasonWriter:
@@ -116,6 +126,7 @@ def build_runtime(
     live_balance_sol=None,
     live_sol_usd=None,
     markets: MarketRegistry | None = None,
+    book_sources: dict | None = None,
 ) -> Runtime:
     settings = settings or Settings()
     cfg = cfg or load_risk_config(settings.config_path, settings)
@@ -184,6 +195,9 @@ def build_runtime(
     from .shadow import build_shadows
 
     orch.shadows = build_shadows(cfg, db)
+    from .books import build_books
+
+    orch.books = build_books(cfg, db, book_sources)
     holder["orch"] = orch
     return Runtime(settings, cfg, db, executor, orch, kill, notifier, logger, live_limits, market)
 

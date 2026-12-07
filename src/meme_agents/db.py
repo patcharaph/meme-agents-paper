@@ -239,7 +239,8 @@ class Database:
         if mode is not None:  # shadow portfolios keep their own cooldowns
             rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=? AND mode=?", (mint, mode))
             return _parse(rows[0]["ts"]) if rows and rows[0]["ts"] else None
-        rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=? AND mode NOT LIKE 'shadow:%'",
+        rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=? AND mode NOT LIKE 'shadow:%' "
+                          "AND mode NOT LIKE 'book:%'",
                           (mint,))
         return _parse(rows[0]["ts"]) if rows and rows[0]["ts"] else None
 

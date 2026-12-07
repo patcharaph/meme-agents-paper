@@ -114,3 +114,19 @@ def test_kill_switch_threshold(db):
     assert ks.update(800)
     assert ks.active and ks.state["drop_pct"] == 20
     assert not ks.update(700)  # only reports the trip once
+
+
+def test_stop_loss_blocks_rebuy_of_that_token_end_to_end(settings, cfg, db, notifier):
+    cfg.scanner.candidate_cooldown_minutes = 0  # only the stop-loss cooldown can block the re-buy
+    rt, src, feed = paper_runtime(settings, cfg, db, notifier, [make_candidate(mint="A", symbol="AAA"),
+                                                               make_candidate(mint="B", symbol="BBB")],
+                                  prices={"A": 1.0, "B": 1.0})
+    rt.orchestrator.scan_once()
+    feed.prices["A"] = 0.5  # A stops out, B takes profit
+    feed.prices["B"] = 2.0
+    rt.orchestrator.manage_once()
+    assert db.last_stop_loss("A", "paper") is not None and db.last_stop_loss("B", "paper") is None
+    feed.prices.update({"A": 0.5, "B": 2.0})
+    rt.orchestrator.scan_once()
+    held = {p.mint for p in rt.executor.get_positions()}
+    assert held == {"B"}  # B may be bought again; A may not

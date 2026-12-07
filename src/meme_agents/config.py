@@ -35,6 +35,10 @@ class ScannerConfig(_Strict):
     # a candidate qualifies if it is new (inside the age window) OR spiking
     require_new_or_spike: bool = True
     candidate_cooldown_minutes: float = 120
+    # a token whose position was closed on its stop loss is not bought again for this long (0 disables)
+    stop_loss_cooldown_minutes: float = 1440
+    # pools older than max_age_minutes (or of unknown age) qualify only on a spike at least this large
+    old_pool_min_spike_ratio: float = 3.0
     max_candidates_per_scan: int = 10
     dexscreener_queries: list[str] = []
 

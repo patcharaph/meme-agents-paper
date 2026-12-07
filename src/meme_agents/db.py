@@ -226,6 +226,12 @@ class Database:
         rows = self.query("SELECT MAX(created_at) AS ts FROM trades WHERE mint=?", (mint,))
         return _parse(rows[0]["ts"]) if rows and rows[0]["ts"] else None
 
+    def last_stop_loss(self, mint: str, mode: str) -> datetime | None:
+        """When a position in this token was last closed on its stop loss (incl. 'sl:balance_zero')."""
+        rows = self.query("SELECT MAX(closed_at) AS ts FROM positions WHERE mint=? AND mode=? AND status='closed'"
+                          " AND (close_reason='sl' OR close_reason LIKE 'sl:%')", (mint, mode))
+        return _parse(rows[0]["ts"]) if rows and rows[0]["ts"] else None
+
     # -- positions -------------------------------------------------------
     def insert_position(
         self, mode: str, trade_id: int, mint: str, symbol: str, pair: str, qty: float, entry_price: float,

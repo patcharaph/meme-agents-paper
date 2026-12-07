@@ -38,11 +38,13 @@ class Scanner:
         cfg: ScannerConfig,
         last_seen: Callable[[str], datetime | None] = lambda mint: None,
         is_held: Callable[[str], bool] = lambda mint: False,
+        last_stopped: Callable[[str], datetime | None] = lambda mint: None,
     ):
         self.sources = sources
         self.cfg = cfg
         self.last_seen = last_seen
         self.is_held = is_held
+        self.last_stopped = last_stopped
 
     def check(self, c: Candidate, now: datetime) -> tuple[bool, str]:
         cfg = self.cfg
@@ -62,15 +64,22 @@ class Scanner:
             return False, f"pool age {age:.0f}m < {cfg.min_age_minutes:.0f}m"
         is_new = age is not None and age <= cfg.max_age_minutes
         ratio = volume_spike_ratio(c)
-        spiking = ratio is not None and ratio >= cfg.volume_spike_ratio
+        # old pools need a bigger spike: in paper, old pools on a x2.0-2.3 spike lost on every trade
+        need = cfg.volume_spike_ratio if is_new else max(cfg.volume_spike_ratio, cfg.old_pool_min_spike_ratio)
+        spiking = ratio is not None and ratio >= need
         c.signals = [s for s, on in (("new_pool", is_new), (f"volume_spike x{ratio:.1f}" if ratio else "", spiking)) if on]
         if cfg.require_new_or_spike and not (is_new or spiking):
+            if ratio is not None and ratio >= cfg.volume_spike_ratio:
+                return False, f"old pool spike x{ratio:.1f} < x{need:.1f}"
             return False, "neither new nor volume spike"
         if self.is_held(c.mint):
             return False, "already holding"
         seen = self.last_seen(c.mint)
         if seen and now - seen < timedelta(minutes=cfg.candidate_cooldown_minutes):
             return False, "seen recently (cooldown)"
+        stopped = self.last_stopped(c.mint) if cfg.stop_loss_cooldown_minutes else None
+        if stopped and now - stopped < timedelta(minutes=cfg.stop_loss_cooldown_minutes):
+            return False, "stopped out recently (stop-loss cooldown)"
         return True, ""
 
     def scan(self, now: datetime | None = None) -> ScanResult:

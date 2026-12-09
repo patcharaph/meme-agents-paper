@@ -1,4 +1,4 @@
-"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|review|alert KIND MESSAGE]"""
+"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|trade-log|review|alert KIND MESSAGE]"""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--variant", "-v", action="append", default=[],
                    help="name:key=value,... e.g. 'wide:trailing_stop_pct=20,trailing_activate_pct=25'")
     r.add_argument("--mode", default=None, help="paper|live (default: the configured mode)")
+    tl = sub.add_parser("trade-log", help="full log of closed trades + stop-loss breakdown (read-only)")
+    tl.add_argument("--mode", default=None, help="paper|live|shadow:<name>|book:<name> (default: configured mode)")
+    tl.add_argument("--csv", default=None, help="also write every row to this CSV file")
     rv = sub.add_parser("review", help="daily trade review by Claude (read-only report; never changes trading)")
     rv.add_argument("--date", default=None, help="Bangkok day YYYY-MM-DD (default: yesterday)")
     rv.add_argument("--send", action="store_true", help="also deliver it through the alert channels")
@@ -61,6 +64,22 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         results, skipped = run(Database(st.db_path), args.mode or base.mode, variants)
         print(format_table(results, skipped))
+        return 0
+
+    if cmd == "trade-log":  # read-only: never builds an executor, never touches the wallet
+        from pathlib import Path
+
+        from .config import Settings, load_risk_config
+        from .db import Database
+        from .trade_log import closed_trades, format_report, write_csv
+
+        st = Settings()
+        base = load_risk_config(st.config_path, st)
+        rows = closed_trades(Database(st.db_path), args.mode or base.mode, base.stop_loss_pct)
+        print(format_report(rows))
+        if args.csv:
+            write_csv(rows, Path(args.csv))
+            print(f"wrote {len(rows)} rows to {args.csv}")
         return 0
 
     if cmd == "review":

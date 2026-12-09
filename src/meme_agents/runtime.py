@@ -189,7 +189,10 @@ def build_runtime(
         return float(db.get("live:starting_equity") or 0.0)
 
     kill = KillSwitch(db, mode, cfg.daily_loss_kill_switch_pct, cfg.total_loss_kill_switch_pct, starting_equity)
-    logger = TradeLogger(db, make_reason_writer(settings), mode, executor.currency)
+    from .config_version import register
+
+    logger = TradeLogger(db, make_reason_writer(settings), mode, executor.currency,
+                         config_version=register(db, cfg, mode))
     orch = Orchestrator(db, cfg, scanner, market.gate, sizer, executor, feed, logger, kill, notifier, market=market)
     orch.exit_only = bool(live_limits and live_limits.exit_only)
     from .shadow import build_shadows

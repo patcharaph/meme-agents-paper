@@ -16,6 +16,7 @@ from typing import Any
 
 from .agents.sizer import Sizer
 from .config import RiskConfig
+from .config_version import register
 from .db import Database
 from .executors.paper import PaperExecutor
 from .models import Candidate, Quote, TradeIntent, TradeState
@@ -62,6 +63,7 @@ class ShadowBook:
 
     def __post_init__(self) -> None:
         self.mode = f"shadow:{self.name}"
+        self.config_version = register(self.db, self.cfg, self.mode)
         self.executor = PaperExecutor(self.db, self.cfg, mode=self.mode)
         self.sizer = Sizer(max_position_pct=self.cfg.max_position_pct, max_open_positions=self.cfg.max_open_positions,
                            cash_buffer_pct=self.cfg.cash_buffer_pct, min_position_quote=self.cfg.min_position_quote)
@@ -76,7 +78,8 @@ class ShadowBook:
 
     def enter(self, c: Candidate, verdict) -> None:
         trade_id = self.db.create_trade(self.mode, c.mint, c.symbol, c.pair, c.source, c.summary(),
-                                        asset_class=c.asset_class, venue=c.chain)
+                                        asset_class=c.asset_class, venue=c.chain,
+                                        config_version=self.config_version)
         if not verdict.passed:
             self.db.update_trade(trade_id, state=TradeState.REJECTED, reject_reason="; ".join(verdict.reasons))
             return

@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .agents.sizer import Sizer
 from .config import RiskConfig
+from .config_version import register
 from .db import Database
 from .executors.paper import PaperExecutor
 from .markets.bars import BarSource, build_bar_source
@@ -67,6 +68,7 @@ class MarketBook:
 
     def __post_init__(self) -> None:
         self.mode = f"book:{self.name}"
+        self.config_version = register(self.db, self.cfg, self.mode)
         self.executor = PaperExecutor(self.db, self.cfg, mode=self.mode)
         self.sizer = Sizer(max_position_pct=self.cfg.max_position_pct, max_open_positions=self.cfg.max_open_positions,
                            cash_buffer_pct=self.cfg.cash_buffer_pct, min_position_quote=self.cfg.min_position_quote)
@@ -208,7 +210,8 @@ class MarketBook:
                       signals=["trend_breakdown_short" if self.spec.side == "short" else "trend_breakout"],
                       asset_class=self.data.asset_class(sym))
         trade_id = self.db.create_trade(self.mode, sym, c.symbol, sym, self.mode, {**c.summary(), "signal": facts},
-                                        asset_class=c.asset_class, venue=c.chain)
+                                        asset_class=c.asset_class, venue=c.chain,
+                                        config_version=self.config_version)
         if not d.ok:
             self.db.update_trade(trade_id, state=TradeState.REJECTED, reject_reason=d.reason)
             return

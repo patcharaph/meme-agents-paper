@@ -85,3 +85,21 @@ def test_dashboard_shows_shadow_summaries(settings, cfg, db, notifier):
         (sh,) = client.get("/api/state").json()["shadows"]
         assert sh["name"] == "s" and sh["open_positions"] == 1
         assert "Shadow portfolios" in client.get("/").text
+
+
+def test_repo_config_new_only_shadow_skips_old_pool_spikes(settings, db, notifier):
+    from pathlib import Path
+
+    from meme_agents.config import load_risk_config
+
+    cfg = load_risk_config(Path(__file__).resolve().parents[1] / "config.yaml", settings)
+    cfg.mode = "paper"
+    cfg.scanner.min_age_minutes = 0
+    cfg.shadows = {"new_only": cfg.shadows["new_only"]}
+    old_x5 = make_candidate(mint="OLD", symbol="OLD", age_min=60 * 24 * 30, vol_h1=25_000, vol_h6=30_000)  # x5
+    new = make_candidate(mint="NEW", symbol="NEW", age_min=60)
+    rt, src, feed = paper_runtime(settings, cfg, db, notifier, [old_x5, new], prices={"OLD": 1.0, "NEW": 1.0})
+    (book,) = rt.orchestrator.shadows
+    rt.orchestrator.scan_once()
+    assert {p.mint for p in book.executor.get_positions()} == {"NEW"}
+    assert "OLD" in {p.mint for p in rt.executor.get_positions()}  # the main bot still takes the spike

@@ -56,6 +56,7 @@ fi
 # 4. copy, commit, push
 mkdir -p reports/history
 cp "$SRC/daily-summary.json" reports/daily-summary.json
+if [ -f "$SRC/performance.json" ]; then cp "$SRC/performance.json" reports/performance.json; fi
 if [ -d "$SRC/history" ]; then cp "$SRC"/history/*.json reports/history/ 2>/dev/null || true; fi
 git add reports
 if git diff --cached --quiet; then

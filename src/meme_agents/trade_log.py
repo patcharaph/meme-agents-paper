@@ -44,7 +44,10 @@ def _pct(a: float | None, b: float | None) -> float | None:
 def _minutes(a: str | None, b: str | None) -> float | None:
     if not a or not b:
         return None
-    return round((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds() / 60, 1)
+    try:
+        return round((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds() / 60, 1)
+    except (TypeError, ValueError):  # unparsable or naive/aware mix: unknown rather than a crash
+        return None
 
 
 def closed_trades(db: Database, mode: str, stop_loss_pct: float | None = None) -> list[dict[str, Any]]:

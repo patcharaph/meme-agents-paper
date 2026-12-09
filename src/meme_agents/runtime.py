@@ -61,6 +61,13 @@ class Runtime:
 
     def write_summary(self) -> None:
         write_summary(self.summary(), self.settings.reports_dir)
+        try:  # comparison report (#25); must never stop the daily summary or trading
+            from .performance import build_performance, write_performance
+
+            write_performance(build_performance(self.db, self.mode, self.cfg.stop_loss_pct),
+                              self.settings.reports_dir)
+        except Exception:  # noqa: BLE001
+            log.exception("could not write performance.json")
 
     # -- worker ----------------------------------------------------------
     def start_worker(self) -> None:

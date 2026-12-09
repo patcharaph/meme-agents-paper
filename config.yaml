@@ -113,6 +113,9 @@ shadows:
       old_pool_min_spike_ratio: 2.0
   arm25:                       # trailing arms later (+25%) instead of +15%
     trailing_activate_pct: 25
+  new_only:                    # #25: new pools only. Old pools enter only on a volume spike, and on the first 55
+    scanner:                   # paper trades spike entries won 1 of 20 (-141.6 USD). 1000 = never reached.
+      old_pool_min_spike_ratio: 1000
 
 # --- market books: other assets as SEPARATE paper portfolios (always paper; no live path exists) ---
 # strategy: trend-following on closed 1h bars (fast EMA > slow EMA, close > slow EMA, close >= N-bar high);

@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS trades (
     close_reason TEXT,
     reason_text TEXT,
     asset_class TEXT NOT NULL DEFAULT 'crypto_meme',
-    venue TEXT
+    venue TEXT,
+    config_version TEXT                -- trading-rules version the trade was made under (config_version.py)
 );
 CREATE INDEX IF NOT EXISTS idx_trades_mint ON trades(mint);
 
@@ -164,6 +165,8 @@ class Database:
         if "venue" not in tcols:
             self._conn.execute("ALTER TABLE trades ADD COLUMN venue TEXT")
             self._conn.execute("UPDATE trades SET venue='solana' WHERE venue IS NULL")
+        if "config_version" not in tcols:  # trades from before versioning keep NULL (= unknown)
+            self._conn.execute("ALTER TABLE trades ADD COLUMN config_version TEXT")
 
     # -- low level -------------------------------------------------------
     def execute(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
@@ -210,12 +213,14 @@ class Database:
 
     # -- trades ----------------------------------------------------------
     def create_trade(self, mode: str, mint: str, symbol: str, pair: str, source: str, candidate: dict,
-                     asset_class: str = "crypto_meme", venue: str | None = None) -> int:
+                     asset_class: str = "crypto_meme", venue: str | None = None,
+                     config_version: str | None = None) -> int:
         now = _iso(utcnow())
         cur = self.execute(
             "INSERT INTO trades(mode,mint,symbol,pair,source,state,created_at,updated_at,candidate_json,"
-            "asset_class,venue) VALUES(?,?,?,?,?,'CANDIDATE',?,?,?,?,?)",
-            (mode, mint, symbol, pair, source, now, now, json.dumps(candidate, default=str), asset_class, venue),
+            "asset_class,venue,config_version) VALUES(?,?,?,?,?,'CANDIDATE',?,?,?,?,?,?)",
+            (mode, mint, symbol, pair, source, now, now, json.dumps(candidate, default=str), asset_class, venue,
+             config_version),
         )
         return int(cur.lastrowid)
 

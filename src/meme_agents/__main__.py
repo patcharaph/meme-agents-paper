@@ -1,4 +1,4 @@
-"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|trade-log|review|alert KIND MESSAGE]"""
+"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|trade-log|performance|review|alert KIND MESSAGE]"""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     tl = sub.add_parser("trade-log", help="full log of closed trades + stop-loss breakdown (read-only)")
     tl.add_argument("--mode", default=None, help="paper|live|shadow:<name>|book:<name> (default: configured mode)")
     tl.add_argument("--csv", default=None, help="also write every row to this CSV file")
+    pf = sub.add_parser("performance", help="win rate / expectancy by group and portfolio (read-only)")
+    pf.add_argument("--period", default="all_time", choices=["yesterday", "last_7_days", "all_time"])
     rv = sub.add_parser("review", help="daily trade review by Claude (read-only report; never changes trading)")
     rv.add_argument("--date", default=None, help="Bangkok day YYYY-MM-DD (default: yesterday)")
     rv.add_argument("--send", action="store_true", help="also deliver it through the alert channels")
@@ -80,6 +82,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.csv:
             write_csv(rows, Path(args.csv))
             print(f"wrote {len(rows)} rows to {args.csv}")
+        return 0
+
+    if cmd == "performance":  # read-only
+        from .config import Settings, load_risk_config
+        from .db import Database
+        from .performance import build_performance, format_performance
+
+        st = Settings()
+        base = load_risk_config(st.config_path, st)
+        print(format_performance(build_performance(Database(st.db_path), base.mode, base.stop_loss_pct), args.period))
         return 0
 
     if cmd == "review":

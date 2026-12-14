@@ -103,3 +103,76 @@ def test_repo_config_new_only_shadow_skips_old_pool_spikes(settings, db, notifie
     rt.orchestrator.scan_once()
     assert {p.mint for p in book.executor.get_positions()} == {"NEW"}
     assert "OLD" in {p.mint for p in rt.executor.get_positions()}  # the main bot still takes the spike
+
+
+# -- confirmed entries (entry_confirm) ---------------------------------------
+from datetime import timedelta  # noqa: E402
+
+from meme_agents.config import EntryConfirmConfig  # noqa: E402
+from meme_agents.config_version import config_version, trading_rules  # noqa: E402
+from meme_agents.models import utcnow  # noqa: E402
+
+
+def _confirm_rt(settings, cfg, db, notifier, min_change_pct=0):
+    cfg.shadows = {"c": {"entry_confirm": {"delay_minutes": 10, "min_change_pct": min_change_pct}}}
+    rt, src, feed = paper_runtime(settings, cfg, db, notifier, [make_candidate(mint="A", price=1.0)],
+                                  prices={"A": 1.0})
+    return rt, feed, rt.orchestrator.shadows[0]
+
+
+def test_confirmed_entry_waits_then_buys_at_the_later_price(settings, cfg, db, notifier):
+    rt, feed, book = _confirm_rt(settings, cfg, db, notifier)
+    rt.orchestrator.scan_once()
+    assert book.executor.get_positions() == [] and "A" in book.pending and "A" in book.mints()
+    assert len(rt.executor.get_positions()) == 1  # the main bot bought at once
+    feed.prices["A"] = 1.05
+    rt.orchestrator.manage_once()  # not due yet
+    assert book.executor.get_positions() == []
+    book.manage(feed.quotes(["A"]), now=utcnow() + timedelta(minutes=11))
+    (pos,) = book.executor.get_positions()
+    assert pos.entry_price > 1.04 and book.pending == {}
+    (t,) = db.recent_trades(mode="shadow:c")
+    assert t["state"] == "OPEN" and "confirmed +5.0% after" in t["candidate_json"]
+
+
+def test_confirmed_entry_rejects_a_price_below_the_threshold(settings, cfg, db, notifier):
+    rt, feed, book = _confirm_rt(settings, cfg, db, notifier)
+    rt.orchestrator.scan_once()
+    rt.orchestrator.scan_once()  # parked counts as held: not parked twice
+    assert list(book.pending) == ["A"]
+    feed.prices["A"] = 0.97
+    book.manage(feed.quotes(["A"]), now=utcnow() + timedelta(minutes=11))
+    assert book.executor.get_positions() == [] and book.pending == {}
+    (t,) = db.recent_trades(mode="shadow:c")
+    assert t["state"] == "REJECTED" and "-3.0% after" in t["reject_reason"]
+
+
+def test_delay_only_buys_at_any_price_and_drops_without_quotes(settings, cfg, db, notifier):
+    rt, feed, book = _confirm_rt(settings, cfg, db, notifier, min_change_pct=None)
+    rt.orchestrator.scan_once()
+    feed.prices["A"] = 0.9
+    book.manage(feed.quotes(["A"]), now=utcnow() + timedelta(minutes=11))
+    assert len(book.executor.get_positions()) == 1
+    # a second candidate that never gets a quote is dropped after the extra wait
+    from meme_agents.shadow import Pending
+    now = utcnow()
+    book.pending["B"] = Pending(make_candidate(mint="B"), _passed(), now, now)
+    book.manage({}, now=now + timedelta(minutes=1))
+    assert "B" in book.pending
+    book.manage({}, now=now + timedelta(minutes=3))
+    assert "B" not in book.pending
+    assert any(t["mint"] == "B" and "no price" in (t["reject_reason"] or "") for t in db.recent_trades(mode="shadow:c"))
+
+
+def _passed():
+    from types import SimpleNamespace
+    return SimpleNamespace(passed=True, reasons=[])
+
+
+def test_entry_confirm_is_refused_for_the_main_bot_and_unset_keeps_old_versions(settings, cfg, db, notifier):
+    before = config_version(RiskConfig())
+    assert "entry_confirm" not in trading_rules(RiskConfig())
+    assert config_version(RiskConfig(entry_confirm={"delay_minutes": 5})) != before
+    cfg.entry_confirm = EntryConfirmConfig(delay_minutes=5)
+    with pytest.raises(ValueError, match="only supported in shadows"):
+        paper_runtime(settings, cfg, db, notifier, [], prices={})

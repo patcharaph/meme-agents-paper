@@ -198,6 +198,8 @@ def build_runtime(
     kill = KillSwitch(db, mode, cfg.daily_loss_kill_switch_pct, cfg.total_loss_kill_switch_pct, starting_equity)
     from .config_version import register
 
+    if cfg.entry_confirm is not None:
+        raise ValueError("entry_confirm is only supported in shadows: (test it there before the main bot uses it)")
     logger = TradeLogger(db, make_reason_writer(settings), mode, executor.currency,
                          config_version=register(db, cfg, mode))
     orch = Orchestrator(db, cfg, scanner, market.gate, sizer, executor, feed, logger, kill, notifier, market=market)

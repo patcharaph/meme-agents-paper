@@ -68,6 +68,16 @@ class PaperFillConfig(_Strict):
     impact_multiplier: float = 1.0
 
 
+class EntryConfirmConfig(_Strict):
+    """Wait before buying (#25): a passed candidate is bought only after delay_minutes, at the price then, and only
+    if that price is at least min_change_pct above the price when it was found (None = any price). Shadows only."""
+
+    delay_minutes: float = Field(10, gt=0, le=60)
+    min_change_pct: float | None = 0
+    # no quote by delay + this -> the candidate is dropped
+    max_wait_extra_minutes: float = Field(2, ge=0, le=30)
+
+
 class LiveConfig(_Strict):
     """Live-mode knobs. Safety-critical values are validated by safety.check_live_startup()."""
 
@@ -145,6 +155,8 @@ class RiskConfig(_Strict):
     shadows: dict[str, dict] = {}
     # market books: other asset classes as separate paper portfolios (always paper; see books.py)
     books: dict[str, dict] = {}
+    # confirmed entries (shadows only for now; build_runtime refuses it for the main bot). None = buy at once.
+    entry_confirm: EntryConfirmConfig | None = None
 
     @model_validator(mode="after")
     def _trailing_floor_below_activation(self) -> "RiskConfig":

@@ -5,13 +5,18 @@ cooldowns, driven by a variant of the main RiskConfig (config.yaml `shadows:`). 
 output, Rug Check verdicts (fetched for shadow-only candidates when needed) and price quotes, so A/B
 comparisons run on the same market at the same time. Shadows are ALWAYS paper, also when the main bot is live:
 they never touch a wallet, never send alerts, and never write to the main bot's event log or orders.
+
+Confirmed entries (`entry_confirm:`): a candidate that passes the shadow's filters and Rug Check is parked, not
+bought. At the first price mark at least delay_minutes later it is bought at that price, if the price is at least
+min_change_pct above the price it was found at; otherwise it is recorded as REJECTED. Parked candidates live in
+memory only: a restart drops them (nothing was bought, so nothing is lost but the test trade).
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Any
 
 from .agents.sizer import Sizer
@@ -19,7 +24,7 @@ from .config import RiskConfig
 from .config_version import register
 from .db import Database
 from .executors.paper import PaperExecutor
-from .models import Candidate, Quote, TradeIntent, TradeState
+from .models import Candidate, Quote, TradeIntent, TradeState, utcnow
 from .reports import max_drawdown_pct
 from .risk import evaluate_exit
 from .scanner.scanner import Scanner
@@ -53,6 +58,14 @@ def shadow_config(base: RiskConfig, name: str, overrides: dict[str, Any]) -> Ris
 
 
 @dataclass
+class Pending:
+    candidate: Candidate
+    verdict: object
+    found_at: datetime
+    due: datetime
+
+
+@dataclass
 class ShadowBook:
     name: str
     cfg: RiskConfig
@@ -60,6 +73,7 @@ class ShadowBook:
     executor: PaperExecutor = field(init=False)
     sizer: Sizer = field(init=False)
     scanner: Scanner = field(init=False)
+    pending: dict[str, Pending] = field(default_factory=dict)  # mint -> parked candidate (entry_confirm)
 
     def __post_init__(self) -> None:
         self.mode = f"shadow:{self.name}"
@@ -67,7 +81,7 @@ class ShadowBook:
         self.executor = PaperExecutor(self.db, self.cfg, mode=self.mode)
         self.sizer = Sizer(max_position_pct=self.cfg.max_position_pct, max_open_positions=self.cfg.max_open_positions,
                            cash_buffer_pct=self.cfg.cash_buffer_pct, min_position_quote=self.cfg.min_position_quote)
-        held = lambda mint: mint in {p.mint for p in self.executor.get_positions()}  # noqa: E731
+        held = lambda mint: mint in self.pending or mint in {p.mint for p in self.executor.get_positions()}  # noqa: E731
         self.scanner = Scanner([], self.cfg.scanner, last_seen=lambda m: self.db.last_seen_mint(m, self.mode),
                                is_held=held, last_stopped=lambda m: self.db.last_stop_loss(m, self.mode))
 
@@ -76,12 +90,23 @@ class ShadowBook:
         ok, _ = self.scanner.check(c, now)
         return ok
 
-    def enter(self, c: Candidate, verdict) -> None:
+    def enter(self, c: Candidate, verdict, now: datetime | None = None) -> None:
+        ec = self.cfg.entry_confirm
+        if ec is not None and verdict.passed:
+            now = now or utcnow()
+            self.pending[c.mint] = Pending(c, verdict, now, now + timedelta(minutes=ec.delay_minutes))
+            return
+        self._enter_now(c, verdict)
+
+    def _enter_now(self, c: Candidate, verdict, reject_reason: str | None = None) -> None:
         trade_id = self.db.create_trade(self.mode, c.mint, c.symbol, c.pair, c.source, c.summary(),
                                         asset_class=c.asset_class, venue=c.chain,
                                         config_version=self.config_version)
         if not verdict.passed:
             self.db.update_trade(trade_id, state=TradeState.REJECTED, reject_reason="; ".join(verdict.reasons))
+            return
+        if reject_reason:
+            self.db.update_trade(trade_id, state=TradeState.REJECTED, reject_reason=reject_reason)
             return
         eq = self.executor.get_equity()
         d = self.sizer.size(eq.equity, eq.cash, len(self.executor.get_positions()))
@@ -97,11 +122,43 @@ class ShadowBook:
 
     # -- management --------------------------------------------------------
     def mints(self) -> list[str]:
-        return [p.mint for p in self.executor.get_positions()]
+        return [p.mint for p in self.executor.get_positions()] + list(self.pending)
 
-    def manage(self, quotes: dict[str, Quote] | None) -> None:
+    def _confirm_pending(self, quotes: dict[str, Quote] | None, now: datetime) -> None:
+        ec = self.cfg.entry_confirm
+        if ec is None:
+            return
+        for mint, pe in list(self.pending.items()):
+            if now < pe.due:
+                continue
+            c, q = pe.candidate, (quotes or {}).get(mint)
+            if q is None or q.price_usd <= 0:
+                if now >= pe.due + timedelta(minutes=ec.max_wait_extra_minutes):
+                    del self.pending[mint]
+                    self._enter_now(c, pe.verdict, "entry not confirmed: no price after the wait")
+                continue
+            del self.pending[mint]
+            change = (q.price_usd / c.price_usd - 1) * 100 if c.price_usd > 0 else None
+            waited = (now - pe.found_at).total_seconds() / 60
+            if ec.min_change_pct is not None and (change is None or change < ec.min_change_pct):
+                self._enter_now(c, pe.verdict, f"entry not confirmed: {change:+.1f}% after {waited:.0f}m "
+                                               f"< {ec.min_change_pct:+.1f}%" if change is not None
+                                else "entry not confirmed: no reference price")
+                continue
+            # buy at the price now; liquidity too (paper slippage uses it)
+            now_c = replace(c, price_usd=q.price_usd, liquidity_usd=q.liquidity_usd or c.liquidity_usd,
+                            price_native=q.price_native or c.price_native,
+                            signals=c.signals + [f"confirmed {change:+.1f}% after {waited:.0f}m"
+                                                 if change is not None else f"after {waited:.0f}m"])
+            self._enter_now(now_c, pe.verdict)
+
+    def manage(self, quotes: dict[str, Quote] | None, now: datetime | None = None) -> None:
         if quotes:
             self.executor.mark_to_market(quotes)
+        try:
+            self._confirm_pending(quotes, now or utcnow())
+        except Exception:  # noqa: BLE001 - parked entries must not stop exits
+            log.exception("shadow %s entry confirmation failed", self.name)
         for pos in self.executor.get_positions():
             reason = evaluate_exit(pos, self.cfg)
             if reason is None:

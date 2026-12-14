@@ -244,6 +244,8 @@ def build_books(base: RiskConfig, db: Database, sources: dict[str, BarSource] | 
     for name, raw in base.books.items():
         spec = BookSpec.model_validate(raw)
         cfg = shadow_config(base, f"book {name}", spec.rules)
+        if cfg.entry_confirm is not None:
+            raise ValueError(f"book {name!r}: entry_confirm is for meme shadows only")
         data = (sources or {}).get(spec.market) or build_bar_source(spec.market)
         books.append(MarketBook(name, spec, cfg, db, data))
     return books

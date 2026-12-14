@@ -24,6 +24,8 @@ SCANNER_NOT_RULES = {"sources", "dexscreener_queries"}
 
 def trading_rules(cfg: RiskConfig) -> dict[str, Any]:
     data = cfg.model_dump(mode="json", exclude=NOT_RULES)
+    if data.get("entry_confirm") is None:  # added later: unset must not change existing versions
+        data.pop("entry_confirm", None)
     if isinstance(data.get("scanner"), dict):
         data["scanner"] = {k: v for k, v in data["scanner"].items() if k not in SCANNER_NOT_RULES}
     return data

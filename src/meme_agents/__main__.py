@@ -1,4 +1,4 @@
-"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|trade-log|performance|review|alert KIND MESSAGE]"""
+"""CLI.  python -m meme_agents [serve|check-live|reset-kill-switch|write-summary|replay|trade-log|exclude-trade|performance|review|alert KIND MESSAGE]"""
 
 from __future__ import annotations
 
@@ -28,6 +28,10 @@ def main(argv: list[str] | None = None) -> int:
     tl = sub.add_parser("trade-log", help="full log of closed trades + stop-loss breakdown (read-only)")
     tl.add_argument("--mode", default=None, help="paper|live|shadow:<name>|book:<name> (default: configured mode)")
     tl.add_argument("--csv", default=None, help="also write every row to this CSV file")
+    ex = sub.add_parser("exclude-trade", help="leave a trade out of every comparison (bad data); --undo to restore")
+    ex.add_argument("trade_id", type=int)
+    ex.add_argument("--reason", default=None, help="why (required unless --undo)")
+    ex.add_argument("--undo", action="store_true")
     pf = sub.add_parser("performance", help="win rate / expectancy by group and portfolio (read-only)")
     pf.add_argument("--period", default="all_time", choices=["yesterday", "last_7_days", "all_time"])
     rv = sub.add_parser("review", help="daily trade review by Claude (read-only report; never changes trading)")
@@ -82,6 +86,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.csv:
             write_csv(rows, Path(args.csv))
             print(f"wrote {len(rows)} rows to {args.csv}")
+        return 0
+
+    if cmd == "exclude-trade":  # touches only the trades.excluded_reason column
+        from .config import Settings
+        from .db import Database
+
+        if not args.undo and not args.reason:
+            print("give --reason (or --undo)", file=sys.stderr)
+            return 2
+        if not Database(Settings().db_path).set_excluded(args.trade_id, None if args.undo else args.reason):
+            print(f"no trade {args.trade_id}", file=sys.stderr)
+            return 1
+        print(f"trade {args.trade_id} {'included again' if args.undo else 'excluded: ' + args.reason}")
         return 0
 
     if cmd == "performance":  # read-only

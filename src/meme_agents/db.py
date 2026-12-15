@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS trades (
     reason_text TEXT,
     asset_class TEXT NOT NULL DEFAULT 'crypto_meme',
     venue TEXT,
-    config_version TEXT                -- trading-rules version the trade was made under (config_version.py)
+    config_version TEXT,               -- trading-rules version the trade was made under (config_version.py)
+    excluded_reason TEXT               -- set by the owner (CLI exclude-trade): left out of every comparison
 );
 CREATE INDEX IF NOT EXISTS idx_trades_mint ON trades(mint);
 
@@ -167,6 +168,8 @@ class Database:
             self._conn.execute("UPDATE trades SET venue='solana' WHERE venue IS NULL")
         if "config_version" not in tcols:  # trades from before versioning keep NULL (= unknown)
             self._conn.execute("ALTER TABLE trades ADD COLUMN config_version TEXT")
+        if "excluded_reason" not in tcols:
+            self._conn.execute("ALTER TABLE trades ADD COLUMN excluded_reason TEXT")
 
     # -- low level -------------------------------------------------------
     def execute(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
@@ -230,6 +233,14 @@ class Database:
         fields["updated_at"] = _iso(utcnow())
         cols = ", ".join(f"{k}=?" for k in fields)
         self.execute(f"UPDATE trades SET {cols} WHERE id=?", (*fields.values(), trade_id))
+
+    def set_excluded(self, trade_id: int, reason: str | None) -> bool:
+        """Mark a trade as left out of comparisons (bad data, e.g. a fake price); reason None = include again."""
+        return self.execute("UPDATE trades SET excluded_reason=? WHERE id=?", (reason, trade_id)).rowcount > 0
+
+    def excluded_trades(self) -> dict[int, str]:
+        return {r["id"]: r["excluded_reason"] for r in
+                self.query("SELECT id, excluded_reason FROM trades WHERE excluded_reason IS NOT NULL")}
 
     def trade(self, trade_id: int) -> dict | None:
         rows = self.query("SELECT * FROM trades WHERE id=?", (trade_id,))

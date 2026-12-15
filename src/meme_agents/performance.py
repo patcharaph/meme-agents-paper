@@ -147,13 +147,15 @@ def portfolios(db: Database) -> list[str]:
 def build_performance(db: Database, main_mode: str, stop_loss_pct: float | None,
                       now: datetime | None = None) -> dict[str, Any]:
     now = now or utcnow()
-    rows_by_mode = {m: closed_trades(db, m, stop_loss_pct) for m in portfolios(db)}
+    all_rows = {m: closed_trades(db, m, stop_loss_pct) for m in portfolios(db)}
+    rows_by_mode = {m: [r for r in rows if not r["excluded_reason"]] for m, rows in all_rows.items()}
     rows_by_mode.setdefault(main_mode, [])
     out: dict[str, Any] = {
         "generated_at": now.astimezone(TZ).isoformat(timespec="seconds"),
         "timezone": TIMEZONE,
         "main_portfolio": main_mode,
         "min_trades_to_judge": MIN_TRADES_TO_JUDGE,
+        "excluded_trades": {m: n for m, rows in all_rows.items() if (n := sum(1 for r in rows if r["excluded_reason"]))},
         "periods": {},
     }
     for name, keep in periods(now).items():

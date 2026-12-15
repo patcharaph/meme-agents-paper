@@ -50,6 +50,17 @@ def test_dexscreener_price_feed_picks_most_liquid_pair():
     assert feed.sol_usd() > 0
 
 
+def test_dexscreener_price_feed_skips_pairs_without_liquidity():
+    dead = {"chainId": "solana", "baseToken": {"address": "DEAD"}, "priceUsd": "0.00002449", "liquidity": {"usd": 0}}
+    no_field = {"chainId": "solana", "baseToken": {"address": "NOLIQ"}, "priceUsd": "0.5"}
+    ok = {"chainId": "solana", "baseToken": {"address": "OK"}, "priceUsd": "0.0001847",
+          "liquidity": {"usd": 27820.93}}
+    client = ApiClient("https://api.dexscreener.com", per_second=1000,
+                       transport=fixture_transport({"/tokens/v1/": [dead, no_field, ok]}))
+    out = DexScreenerPriceFeed(client).quotes(["DEAD", "NOLIQ", "OK"])
+    assert set(out) == {"OK"} and out["OK"].liquidity_usd == 27820.93
+
+
 def test_registry_accepts_a_new_source_without_touching_the_pipeline():
     reg = SourceRegistry()
     fake = FakeSource([make_candidate(mint="M1")], name="my_new_source")

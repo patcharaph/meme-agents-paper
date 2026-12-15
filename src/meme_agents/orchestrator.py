@@ -256,7 +256,7 @@ class Orchestrator:
             if fill.extra.get("balance_zero"):
                 reason = f"{reason}:balance_zero"
             text = self.logger.closed(pos.trade_id, pos.symbol, pos.entry_price, fill, reason, equity_after)
-            self.db.execute("DELETE FROM kv WHERE key=?", (f"exit_fail:{pos.id}",))
+            self._exit_recovered_alert(pos.id, pos.symbol, reason, fill)
             if fill.extra.get("balance_zero"):
                 self.notifier.send("critical_balance_zero", f"{pos.symbol}: wallet held 0 tokens at exit; position "
                                    "closed with proceeds unknown (booked as 0). Check the wallet history.")
@@ -273,18 +273,34 @@ class Orchestrator:
 
     def _exit_failure_alert(self, position_id: int, symbol: str, reason: str, error: str, rejected: bool,
                             now: datetime | None = None) -> None:
-        """Every refused/failed exit is alerted (rejected ones too), at most once per interval per position;
-        the Nth consecutive failure escalates to a critical alert immediately."""
+        """A stuck exit alerts twice at most: on the first refusal/failure and, if it keeps failing, once more as
+        critical on the Nth in a row. Then it stays quiet; _exit_recovered_alert sends one summary when it closes."""
         now = now or utcnow()
         key = f"exit_fail:{position_id}"
-        st = self.db.get(key) or {"count": 0, "last_alert": None}
+        st = self.db.get(key) or {"count": 0, "first_at": now.isoformat(), "first_error": error}
         st["count"] += 1
+        st["last_error"] = error
         n, critical_at = st["count"], self.cfg.exit_critical_failures
-        last = datetime.fromisoformat(st["last_alert"]) if st["last_alert"] else None
-        due = last is None or now - last >= timedelta(minutes=self.cfg.exit_alert_interval_minutes)
-        kind = "exit_failed_critical" if n >= critical_at else "exit_failed"
-        if due or n == critical_at:
-            what = "refused" if rejected else "failed"
-            self.notifier.send(kind, f"{symbol} exit ({reason}) {what} {n}x in a row: {error}")
-            st["last_alert"] = now.isoformat()
+        what = "refused" if rejected else "failed"
+        if n == 1:
+            self.notifier.send("exit_failed", f"{symbol} exit ({reason}) {what}: {error}. Retrying every tick; "
+                               "you get one summary when it closes.")
+        elif n == critical_at:
+            self.notifier.send("exit_failed_critical", f"{symbol} exit ({reason}) {what} {n}x in a row: {error}. "
+                               "No more alerts until it closes.")
         self.db.set(key, st)
+
+    def _exit_recovered_alert(self, position_id: int, symbol: str, reason: str, fill, now: datetime | None = None
+                              ) -> None:
+        key = f"exit_fail:{position_id}"
+        st = self.db.get(key)
+        if not st:
+            return
+        self.db.execute("DELETE FROM kv WHERE key=?", (key,))
+        now = now or utcnow()
+        mins = (now - datetime.fromisoformat(st["first_at"])).total_seconds() / 60 if st.get("first_at") else 0
+        pnl = fill.extra.get("pnl")
+        self.notifier.send("exit_recovered", f"{symbol} exit ({reason}) done after {st['count']} refused/failed "
+                           f"attempts over {int(mins // 60)}h{int(mins % 60):02d}m"
+                           + (f", P/L {pnl:+.2f}" if isinstance(pnl, (int, float)) else "")
+                           + f". First error: {st.get('first_error', '?')}")

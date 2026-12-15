@@ -410,7 +410,7 @@ function render(s) {
     {label: "P/L %", key: "pnl_total_pct", num: 1}, {label: "Trades", key: "trades", num: 1}, {label: "Win %", key: "win_rate", num: 1},
     {label: "Max DD %", key: "max_drawdown", num: 1}, {label: "Open", key: "open_positions", num: 1}, {label: "Exits", cls: "hide-sm"},
   ];
-  const bookRow = b => `<tr><td><b>${esc(b.name)}</b>${b.symbols ? ` <span class="muted">${esc(b.symbols.join(" "))}</span>` : ""}${b.kill_switch ? ` ${tag("kill_switch")}` : ""}</td>
+  const bookRow = b => `<tr><td><b>${esc(b.name)}</b>${b.symbols ? ` <span class="muted">${esc(b.symbols.join(" "))}</span>` : ""}${b.kill_switch ? ` ${tag("kill_switch")}` : ""}${b.excluded_trades ? ` <span class="muted" title="P/L left out: ${fix(b.excluded_pnl, 2)}">−${b.excluded_trades} excluded</span>` : ""}</td>
       <td class="num">${fix(b.equity, 2)}</td><td class="num">${signed(b.pnl_total)}</td>
       <td class="num">${pct(b.pnl_total_pct)}</td><td class="num">${b.trades}</td><td class="num">${isNum(b.win_rate) ? fix(b.win_rate, 1) + "%" : "–"}</td>
       <td class="num down">${fix(b.max_drawdown, 2)}</td><td class="num">${b.open_positions}</td>

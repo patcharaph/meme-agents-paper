@@ -176,16 +176,21 @@ class ShadowBook:
 
 def summarize_book(name: str, db: Database, mode: str, executor: PaperExecutor, cfg: RiskConfig) -> dict[str, Any]:
     """One dashboard row for a paper book (shadow or market book)."""
-    closed = db.closed_positions(mode)
+    excluded = db.excluded_trades()
+    closed = [p for p in db.closed_positions(mode) if p["trade_id"] not in excluded]
+    excluded_pnl = sum(p["pnl"] or 0 for p in db.closed_positions(mode) if p["trade_id"] in excluded)
     wins = sum(1 for p in closed if (p["pnl"] or 0) > 0)
     eq = executor.get_equity()
     series = [r["equity"] for r in db.equity_series(mode, limit=100_000)]
     start = float(cfg.starting_equity)
+    equity = eq.equity - excluded_pnl  # as if excluded trades never happened (their size freed no other trade)
     return {
         "name": name,
-        "equity": round(eq.equity, 4),
-        "pnl_total": round(eq.equity - start, 4),
-        "pnl_total_pct": round((eq.equity - start) / start * 100, 3) if start else None,
+        "equity": round(equity, 4),
+        "pnl_total": round(equity - start, 4),
+        "pnl_total_pct": round((equity - start) / start * 100, 3) if start else None,
+        "excluded_trades": len(db.closed_positions(mode)) - len(closed),
+        "excluded_pnl": round(excluded_pnl, 4),
         "trades": len(closed),
         "wins": wins,
         "win_rate": round(wins / len(closed) * 100, 2) if closed else None,

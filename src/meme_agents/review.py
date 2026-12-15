@@ -40,6 +40,8 @@ The bot trades Solana meme coins (main book, paper or live) and also runs paper-
 - "shadow:<name>": the same meme candidates under alternative rules (A/B tests of the main rules)
 - "book:<name>": other markets (BTC/ETH, gold, ETFs) with a trend-following strategy on 1h bars
 All money in "paper" and "shadow:"/"book:" books is demo money.
+A trade with "excluded_bad_data" was set aside by the owner (e.g. filled at a fake price): it is not in
+wins or realized_pnl, and equity still includes it. Do not judge rules by it.
 
 Write the review in Thai, in Markdown, at most about 600 words, with these sections:
 1. สรุปวันนี้: P/L and win rate per book in one short table, and one sentence on the day.
@@ -95,7 +97,8 @@ def collect(db: Database, cfg: RiskConfig, day: date, main_mode: str) -> dict[st
         if closed:
             ids = [p["trade_id"] for p in closed]
             marks = ",".join("?" * len(ids))
-            for t in db.query(f"SELECT id, reason_text, candidate_json FROM trades WHERE id IN ({marks})", tuple(ids)):
+            for t in db.query("SELECT id, reason_text, candidate_json, excluded_reason FROM trades "
+                              f"WHERE id IN ({marks})", tuple(ids)):
                 reasons[t["id"]] = t
         trades = []
         for p in closed[-MAX_TRADES_PER_BOOK:]:
@@ -109,6 +112,7 @@ def collect(db: Database, cfg: RiskConfig, day: date, main_mode: str) -> dict[st
                 "pnl": round(p["pnl"] or 0, 4), "pnl_pct": round((p["pnl"] or 0) / p["cost"] * 100, 2) if p["cost"] else None,
                 "high_water_pct": round((p["high_water"] / p["entry_price"] - 1) * 100, 2) if p["entry_price"] else None,
                 "exit_reason": p["close_reason"], "entry_reason": t.get("reason_text"), "candidate": cand,
+                **({"excluded_bad_data": t["excluded_reason"]} if t.get("excluded_reason") else {}),
             })
         snaps = db.query("SELECT ts, equity FROM equity_snapshots WHERE mode=? AND ts>=? AND ts<? ORDER BY id",
                          (mode, _utc(start), _utc(end)))  # stored as UTC ISO strings: same-offset string compare
@@ -116,13 +120,15 @@ def collect(db: Database, cfg: RiskConfig, day: date, main_mode: str) -> dict[st
         rejected = db.query("SELECT reject_reason, COUNT(*) AS n FROM trades WHERE mode=? AND state='REJECTED' "
                             "AND created_at>=? AND created_at<? GROUP BY reject_reason ORDER BY n DESC LIMIT 8",
                             (mode, _utc(start), _utc(end)))
-        wins = sum(1 for t in trades if t["pnl"] > 0)
+        counted = [t for t in trades if "excluded_bad_data" not in t]  # owner-excluded: shown, never counted
+        wins = sum(1 for t in counted if t["pnl"] > 0)
         books[mode] = {
             "side": (cfg.books.get(mode[5:], {}) or {}).get("side", "long") if mode.startswith("book:") else "long",
             "closed_trades": len(closed),
             "trades_shown": len(trades),
             "wins": wins,
-            "realized_pnl": round(sum(t["pnl"] for t in trades), 4),
+            "realized_pnl": round(sum(t["pnl"] for t in counted), 4),
+            "excluded_trades": len(trades) - len(counted),
             "equity_day_start": snaps[0]["equity"] if snaps else None,
             "equity_day_end": snaps[-1]["equity"] if snaps else None,
             "open_positions_now": [{"symbol": p.symbol, "entry_price": p.entry_price, "last_price": p.last_price,

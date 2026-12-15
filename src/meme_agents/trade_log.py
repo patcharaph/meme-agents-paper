@@ -25,7 +25,7 @@ FIELDS = (
     "entry_ref", "entry_fill", "entry_slippage_pct", "entry_fee",
     "exit_ref", "exit_fill", "exit_slippage_pct", "exit_fee",
     "close_reason", "peak_pct", "exit_ref_vs_entry_pct", "stop_loss_pct", "gap_past_stop_pct",
-    "fees_pct", "pnl", "pnl_pct",
+    "fees_pct", "pnl", "pnl_pct", "excluded_reason",
 )
 
 
@@ -56,7 +56,7 @@ def closed_trades(db: Database, mode: str, stop_loss_pct: float | None = None) -
     from .config_version import rules_of
 
     rows = db.query(
-        "SELECT p.*, t.source, t.candidate_json, t.rug_json, t.config_version "
+        "SELECT p.*, t.source, t.candidate_json, t.rug_json, t.config_version, t.excluded_reason "
         "FROM positions p JOIN trades t ON t.id = p.trade_id "
         "WHERE p.mode = ? AND p.status = 'closed' ORDER BY p.closed_at", (mode,))
     orders: dict[tuple[int, str], dict] = {}
@@ -99,6 +99,7 @@ def closed_trades(db: Database, mode: str, stop_loss_pct: float | None = None) -
             "exit_ref_vs_entry_pct": exit_vs_entry, "stop_loss_pct": sl, "gap_past_stop_pct": gap,
             "fees_pct": round(fees / p["cost"] * 100, 3) if p["cost"] else None,
             "pnl": p["pnl"], "pnl_pct": round(p["pnl"] / p["cost"] * 100, 3) if p["cost"] else None,
+            "excluded_reason": p["excluded_reason"],
         })
     return out
 

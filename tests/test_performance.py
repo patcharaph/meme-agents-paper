@@ -102,3 +102,52 @@ def test_cli_periods(period, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "none.yaml"))
     assert main(["performance", "--period", period]) == 0
     assert f"period: {period}" in capsys.readouterr().out
+
+
+def test_excluded_trade_is_left_out_of_every_comparison(settings, cfg, db, notifier):
+    from meme_agents.review import collect
+    from meme_agents.shadow import summarize_book
+
+    cfg.shadows = {"s": {}}
+    rt, src, feed = paper_runtime(settings, cfg, db, notifier,
+                                  [make_candidate(mint="FAKE"), make_candidate(mint="REAL")],
+                                  prices={"FAKE": 1.0, "REAL": 1.0})
+    rt.orchestrator.scan_once()
+    feed.prices.update(FAKE=10.0, REAL=0.7)  # FAKE: a win at a fake price, REAL: a stop loss
+    rt.orchestrator.manage_once()
+    (fake,) = [p for p in db.closed_positions("shadow:s") if p["mint"] == "FAKE"]
+    before = summarize_book("s", db, "shadow:s", rt.orchestrator.shadows[0].executor, rt.orchestrator.shadows[0].cfg)
+
+    assert db.set_excluded(fake["trade_id"], "fake price") and not db.set_excluded(999999, "x")
+
+    perf = build_performance(db, "paper", cfg.stop_loss_pct)
+    assert perf["periods"]["all_time"]["portfolios"]["shadow:s"]["trades"] == 1
+    assert perf["periods"]["all_time"]["portfolios"]["paper"]["trades"] == 2  # main trades are other rows
+    assert perf["excluded_trades"] == {"shadow:s": 1}
+
+    after = summarize_book("s", db, "shadow:s", rt.orchestrator.shadows[0].executor, rt.orchestrator.shadows[0].cfg)
+    assert after["trades"] == before["trades"] - 1 == 1 and after["wins"] == 0 and after["excluded_trades"] == 1
+    assert after["pnl_total"] == pytest.approx(before["pnl_total"] - fake["pnl"], abs=1e-3)
+
+    day = datetime.fromisoformat(fake["closed_at"]).astimezone(timezone(timedelta(hours=7))).date()
+    book = collect(db, cfg, day, "paper")["books"]["shadow:s"]
+    assert book["excluded_trades"] == 1 and book["wins"] == 0
+    assert [t["excluded_bad_data"] for t in book["trades"] if "excluded_bad_data" in t] == ["fake price"]
+
+    db.set_excluded(fake["trade_id"], None)
+    assert build_performance(db, "paper", cfg.stop_loss_pct)["excluded_trades"] == {}
+
+
+def test_cli_exclude_trade(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "x.db"
+    d = Database(path)
+    d.execute("INSERT INTO trades(mode,mint,state,created_at,updated_at) VALUES('paper','M','CLOSED','t','t')")
+    d.close()
+    monkeypatch.setenv("DB_PATH", str(path))
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "none.yaml"))
+    assert main(["exclude-trade", "1"]) == 2  # a reason is required
+    assert main(["exclude-trade", "1", "--reason", "fake price"]) == 0
+    assert main(["exclude-trade", "2", "--reason", "x"]) == 1
+    assert Database(path).excluded_trades() == {1: "fake price"}
+    assert main(["exclude-trade", "1", "--undo"]) == 0
+    assert Database(path).excluded_trades() == {}

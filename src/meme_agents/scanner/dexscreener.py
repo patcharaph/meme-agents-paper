@@ -67,12 +67,15 @@ class DexScreenerPriceFeed:
                 raise SourceError("dexscreener tokens: unexpected payload")
             for mint, p in best_pairs_by_token(pairs, self.chain).items():
                 price = _f(p.get("priceUsd"))
-                if price > 0:
+                liquidity = _f((p.get("liquidity") or {}).get("usd"))
+                # a pair with no liquidity carries a stale price (ORDYNALS, 14 Dec: -93% for 19h, then a fake
+                # SL and a fake shadow entry); leave the mint out so callers keep the last good mark
+                if price > 0 and liquidity > 0:
                     out[mint] = Quote(
                         mint=mint,
                         price_usd=price,
                         price_native=_f(p.get("priceNative")) or None,
-                        liquidity_usd=_f((p.get("liquidity") or {}).get("usd")),
+                        liquidity_usd=liquidity,
                     )
         return out
 

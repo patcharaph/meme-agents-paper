@@ -34,33 +34,33 @@ def opened_runtime(settings, cfg, db, notifier):
     return rt, pos
 
 
-def test_rejected_exit_alerts_with_dedupe_and_escalates(settings, cfg, db, notifier, channel):
+def test_stuck_exit_alerts_twice_then_one_summary_on_close(settings, cfg, db, notifier, channel):
     rt, pos = opened_runtime(settings, cfg, db, notifier)
     orch = rt.orchestrator
-    t0 = utcnow()
     kinds = lambda: [k for k, _ in channel.sent]  # noqa: E731
-    for i in range(4):  # 4 rejected exits inside 10 minutes -> exactly one alert (rejected ones count too)
-        assert orch.close_position(pos.id, "sl") is False
+    assert orch.close_position(pos.id, "sl") is False  # 1st -> alert right away (rejected ones count too)
     assert kinds() == ["exit_failed"]
-    assert orch.close_position(pos.id, "sl") is False  # 5th consecutive -> critical immediately
+    for _ in range(3):
+        orch.close_position(pos.id, "sl")
+    assert kinds() == ["exit_failed"]
+    orch.close_position(pos.id, "sl")  # 5th in a row -> one critical
     assert kinds() == ["exit_failed", "exit_failed_critical"]
-    orch.close_position(pos.id, "sl")  # 6th within interval -> deduped
-    assert len(channel.sent) == 2
-    # after the interval, it alerts again (still critical)
-    st = db.get(f"exit_fail:{pos.id}")
-    st["last_alert"] = (t0 - timedelta(minutes=11)).isoformat()
-    db.set(f"exit_fail:{pos.id}", st)
-    orch.close_position(pos.id, "sl")
-    assert kinds()[-1] == "exit_failed_critical" and len(channel.sent) == 3
+    for _ in range(100):  # still stuck: quiet
+        orch.close_position(pos.id, "sl")
+    assert len(channel.sent) == 2 and db.get(f"exit_fail:{pos.id}")["count"] == 105
+    rt.executor.mark_to_market({"A": Quote(mint="A", price_usd=0.5, liquidity_usd=1_000_000)})
+    assert orch.close_position(pos.id, "sl") is True
+    kind, text = channel.sent[-1]
+    assert kind == "exit_recovered" and "105 refused/failed attempts" in text and "P/L" in text
+    assert "exit cap" in text  # first error
+    assert db.get(f"exit_fail:{pos.id}") is None
 
 
-def test_exit_failure_counter_resets_on_success(settings, cfg, db, notifier, channel):
+def test_exit_without_earlier_failures_sends_no_summary(settings, cfg, db, notifier, channel):
     rt, pos = opened_runtime(settings, cfg, db, notifier)
-    rt.orchestrator.close_position(pos.id, "sl")
-    assert db.get(f"exit_fail:{pos.id}")["count"] == 1
     rt.executor.mark_to_market({"A": Quote(mint="A", price_usd=0.5, liquidity_usd=1_000_000)})
     assert rt.orchestrator.close_position(pos.id, "sl") is True
-    assert db.get(f"exit_fail:{pos.id}") is None
+    assert "exit_recovered" not in [k for k, _ in channel.sent]
 
 
 # S1: no provider secrets anywhere ----------------------------------------------------------

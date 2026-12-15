@@ -135,8 +135,7 @@ class RiskConfig(_Strict):
     max_hold_minutes: float | None = 240  # time exit ("timeout"); None disables
     max_slippage_pct: float = 2  # entries (and the paper/live quote cap for opens)
     max_exit_slippage_pct: float = 15  # exits: a stop loss that cannot fill is worse than a bad fill
-    exit_alert_interval_minutes: float = 10  # dedupe exit-failure alerts per position
-    exit_critical_failures: int = 5  # consecutive failed exits -> critical alert
+    exit_critical_failures: int = 5  # Nth failed exit in a row -> one critical alert, then quiet until it closes
     daily_loss_kill_switch_pct: float | None = 20
     total_loss_kill_switch_pct: float | None = 50  # cumulative loss from starting equity; None disables
     kill_switch_close_positions: bool = True

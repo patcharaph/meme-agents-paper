@@ -167,9 +167,10 @@ Live positions additionally pass through `pending_open` / `pending_close` and ma
 
 ### Exit failures
 
-Every refused or failed exit (including `rejected` ones) sends an alert, at most once per
-`exit_alert_interval_minutes` (10) per position. The `exit_critical_failures`th (5th) consecutive failure sends an
-`exit_failed_critical` alert immediately. A successful exit resets the counter.
+A refused or failed exit (including `rejected` ones) is retried every tick and alerts at most twice per position:
+`exit_failed` on the first failure and `exit_failed_critical` on the `exit_critical_failures`th (5th) in a row. It
+then stays quiet; when the exit finally succeeds, one `exit_recovered` alert sums it up (attempts, time stuck, P/L,
+first error) and the counter is reset.
 
 ### Logger / storage (`trade_logger.py`, `db.py`)
 

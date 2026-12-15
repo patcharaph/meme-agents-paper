@@ -23,8 +23,7 @@ trailing_floor_pct: 3       # once armed, the trailing stop never sits below ent
 max_hold_minutes: 240       # time exit ("timeout"); null disables
 max_slippage_pct: 2         # entries: paper fills and live quotes above this are refused (live hard max 5)
 max_exit_slippage_pct: 15   # exits (SL/TP/trailing/timeout/kill switch): wider so stops can fill (live hard max 25)
-exit_alert_interval_minutes: 10   # refused/failed exits alert at most once per position per interval
-exit_critical_failures: 5         # consecutive failed exits -> critical alert
+exit_critical_failures: 5         # stuck exit: alert on the 1st and the 5th failure, then one summary on close
 
 # --- kill switch ---
 daily_loss_kill_switch_pct: 20     # Asia/Bangkok day; stays tripped until `python -m meme_agents reset-kill-switch`

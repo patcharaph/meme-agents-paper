@@ -39,6 +39,10 @@ class ScannerConfig(_Strict):
     stop_loss_cooldown_minutes: float = 1440
     # pools older than max_age_minutes (or of unknown age) qualify only on a spike at least this large
     old_pool_min_spike_ratio: float = 3.0
+    # entries on the new_pool signal alone (no volume spike). None = off.
+    # pace = 5m volume x 12 / 1h volume: below 1 the token trades slower now than its last-hour average
+    new_pool_min_m5_pace: float | None = None
+    new_pool_mint_suffix: str | None = None  # e.g. "pump": only pump.fun mints
     max_candidates_per_scan: int = 10
     dexscreener_queries: list[str] = []
 

@@ -123,6 +123,10 @@ shadows:
     entry_confirm:             # Tells apart "skip the first minutes" from "need the price to hold".
       delay_minutes: 5
       min_change_pct: null
+  pace:                        # new-pool entries only while trading speeds up, pump.fun mints only. Spike entries as main.
+    scanner:                   # 16 Dec, new_pool-only trades: 5m pace (5m vol x12 / 1h vol) 1-2 won +44 (n=14) in main
+      new_pool_min_m5_pace: 1.0  # and +34 (n=29) in old_rules; below 1 lost -183 / -235. Non-pump mints: avg -13.4%.
+      new_pool_mint_suffix: pump # Found on the same data it is tested against later: a hypothesis, not a result.
 
 # --- market books: other assets as SEPARATE paper portfolios (always paper; no live path exists) ---
 # strategy: trend-following on closed 1h bars (fast EMA > slow EMA, close > slow EMA, close >= N-bar high);

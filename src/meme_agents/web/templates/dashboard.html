@@ -488,6 +488,8 @@ const RULE_GROUPS = [
     ["scanner.old_pool_min_spike_ratio", v => v >= 1000 ? "old pools: never" : `old pools need spike ≥ ${v}×`],
     ["scanner.candidate_cooldown_minutes", v => `same token re-checked after ${dur(v)}`],
     ["scanner.stop_loss_cooldown_minutes", v => v ? `no re-buy ${dur(v)} after a stop loss` : "re-buy after stop loss allowed"],
+    ["scanner.new_pool_min_m5_pace", v => v === null || v === undefined ? null : `new pool: 5m volume pace ≥ ${v}× its 1h average`],
+    ["scanner.new_pool_mint_suffix", v => v ? `new pool: mint ends in "${v}"` : null],
     ["entry_confirm.delay_minutes", v => v ? `wait ${v} min before buying` : "buy at once"],
     ["entry_confirm.min_change_pct", v => v === null || v === undefined ? "…at any price" : `…only if price ≥ ${v >= 0 ? "+" : ""}${v}% vs found`],
   ]],

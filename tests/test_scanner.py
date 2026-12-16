@@ -156,3 +156,27 @@ def test_no_rebuy_after_stop_loss_within_cooldown():
     assert Scanner([FakeSource([c])], cfg, last_stopped=stopped_25h_ago).scan().candidates
     cfg.stop_loss_cooldown_minutes = 0  # disabled
     assert Scanner([FakeSource([c])], cfg, last_stopped=stopped_3h_ago).scan().candidates
+
+
+def test_new_pool_pace_and_mint_suffix_filters():
+    now = utcnow()
+    cfg = ScannerConfig(new_pool_min_m5_pace=1.0, new_pool_mint_suffix="pump")
+    sc = Scanner([], cfg)
+
+    def cand(mint, m5, vol_h1=50_000.0, vol_h6=300_000.0):
+        c = make_candidate(mint=mint, vol_h1=vol_h1, vol_h6=vol_h6)
+        if m5 is not None:
+            c.volume_usd["m5"] = m5
+        return c
+
+    assert sc.check(cand("Apump", m5=5_000), now) == (True, "")  # pace 5000*12/50000 = 1.2
+    ok, why = sc.check(cand("Bpump", m5=2_000), now)  # pace 0.48: slowing
+    assert not ok and "pace" in why
+    ok, why = sc.check(cand("Cxyz", m5=5_000), now)
+    assert not ok and "pump" in why
+    ok, why = sc.check(cand("Dpump", m5=None), now)
+    assert not ok and "no 5m volume" in why
+    # a new pool that is also spiking enters as before (filters only apply to new_pool-only entries)
+    assert sc.check(cand("Exyz", m5=100, vol_h1=50_000, vol_h6=60_000), now) == (True, "")
+    # off by default
+    assert Scanner([], ScannerConfig()).check(cand("Fxyz", m5=0), now) == (True, "")

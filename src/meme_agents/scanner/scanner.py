@@ -72,6 +72,10 @@ class Scanner:
             if ratio is not None and ratio >= cfg.volume_spike_ratio:
                 return False, f"old pool spike x{ratio:.1f} < x{need:.1f}"
             return False, "neither new nor volume spike"
+        if is_new and not spiking:
+            why = self._new_pool_filter(c)
+            if why:
+                return False, why
         if self.is_held(c.mint):
             return False, "already holding"
         seen = self.last_seen(c.mint)
@@ -81,6 +85,20 @@ class Scanner:
         if stopped and now - stopped < timedelta(minutes=cfg.stop_loss_cooldown_minutes):
             return False, "stopped out recently (stop-loss cooldown)"
         return True, ""
+
+    def _new_pool_filter(self, c: Candidate) -> str:
+        """Extra checks for a new_pool-only entry (#36 shadow `pace`). Returns why it fails, or ""."""
+        cfg = self.cfg
+        if cfg.new_pool_mint_suffix and not c.mint.endswith(cfg.new_pool_mint_suffix):
+            return f"new pool: mint does not end in {cfg.new_pool_mint_suffix!r}"
+        if cfg.new_pool_min_m5_pace is not None:
+            m5, h1 = c.volume_usd.get("m5"), c.volume_usd.get("h1", 0.0)
+            if m5 is None or not h1:
+                return "new pool: no 5m volume for pace"
+            pace = m5 * 12 / h1
+            if pace < cfg.new_pool_min_m5_pace:
+                return f"new pool: 5m pace x{pace:.2f} < x{cfg.new_pool_min_m5_pace:.2f} of 1h"
+        return ""
 
     def scan(self, now: datetime | None = None) -> ScanResult:
         now = now or utcnow()

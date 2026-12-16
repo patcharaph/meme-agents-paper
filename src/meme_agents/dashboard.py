@@ -7,7 +7,7 @@ No value from Settings/.env is returned (the FX rate comes from config.yaml, whi
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from .config import TZ
@@ -205,3 +205,61 @@ def overview(rt: "Runtime", summary: dict, eq) -> dict[str, Any]:
         "pnl_day_pct": _pct(summary["pnl_day"], eq.equity - summary["pnl_day"]),
         "thb_per_quote": thb,  # only when the quote currency is USD; config.yaml manual rate, display only
     }
+
+
+WINDOWS_HOURS = (24, 72)  # dashboard "last 1 day vs last 3 days" comparison, rolling from now
+
+
+def recent_windows(portfolios: list[tuple[str, str]], db, now: datetime | None = None) -> list[dict]:
+    """Per portfolio, trade stats of positions closed in the last 24h and the last 72h (rolling).
+
+    portfolios: [(label, mode)]. Trades excluded with `exclude-trade` are left out, as in performance.json.
+    """
+    now = now or utcnow()
+    excluded = db.excluded_trades()
+    out = []
+    for label, mode in portfolios:
+        closed = [p for p in db.closed_positions(mode) if p["trade_id"] not in excluded and p["closed_at"]]
+        row: dict[str, Any] = {"name": label, "mode": mode}
+        for h in WINDOWS_HOURS:
+            since = now - timedelta(hours=h)
+            st = trade_stats([p for p in closed if datetime.fromisoformat(p["closed_at"]) >= since])
+            row[f"h{h}"] = {k: st[k] for k in ("trades", "wins", "win_rate", "realized_pnl", "avg_pnl", "profit_factor")}
+        out.append(row)
+    return out
+
+
+# rule keys shown on the dashboard (no secrets: all from config.yaml). Shadows/books are shown as differences.
+_RULE_SKIP = {"shadows", "books", "live", "rate_limits", "alerts", "mode", "market", "quote_currency",
+              "scan_interval_s", "mark_interval_s", "watch_after_close_minutes", "exit_critical_failures"}
+_RULE_SKIP_SCANNER = {"sources", "chain", "max_candidates_per_scan", "dexscreener_queries"}
+
+
+def _flat(d: dict, prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out.update(_flat(v, f"{prefix}{k}."))
+        else:
+            out[prefix + k] = v
+    return out
+
+
+def rule_values(cfg) -> dict[str, Any]:
+    """The trading rules of one portfolio as flat `section.key` -> value (entry filters, risk checks, exits, sizing)."""
+    d = cfg.model_dump(exclude=_RULE_SKIP)
+    d["scanner"] = {k: v for k, v in d["scanner"].items() if k not in _RULE_SKIP_SCANNER}
+    ec = d.get("entry_confirm") or {"delay_minutes": None}
+    d["entry_confirm"] = {k: v for k, v in ec.items() if k != "max_wait_extra_minutes"}
+    return _flat(d)
+
+
+def rules_view(main_cfg, others: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Main portfolio rules in full, and for each shadow only the keys that differ from main."""
+    main = rule_values(main_cfg)
+    diffs = []
+    for name, cfg in others:
+        mine = rule_values(cfg)
+        changed = {k: {"main": main.get(k), "this": v} for k, v in mine.items() if main.get(k) != v}
+        diffs.append({"name": name, "changes": changed})
+    return {"main": main, "shadows": diffs}

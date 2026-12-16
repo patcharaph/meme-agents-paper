@@ -47,6 +47,9 @@ def state(rt: Runtime) -> dict:
         "trades": [_jsonish(t, "rug_json") for t in db.recent_trades(100, mode=mode)],
         "shadows": [b.summary() for b in rt.orchestrator.shadows],
         "books": [b.summary() for b in rt.orchestrator.books],
+        "windows": dash.recent_windows([("main (" + mode + ")", mode)]
+                                       + [(b.name, b.mode) for b in rt.orchestrator.shadows], db),
+        "rules": dash.rules_view(rt.cfg, [(b.name, b.cfg) for b in rt.orchestrator.shadows]),
         "events": [_jsonish(e, "data_json") for e in db.recent_events(150)],
         "equity_series": db.equity_series_sampled(mode),
         "config": {

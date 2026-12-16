@@ -56,6 +56,9 @@
             background: var(--down-soft); display: none; }
   .banner.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
   .banner b { display: block; margin-bottom: 2px; }
+  .rulegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
+  .rulegrid h3 { font-size: 13px; margin: 0 0 6px; }
+  .rulegrid ul { margin: 0; padding-left: 18px; font-size: 13px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); min-width: 0; }
   .tile .k { color: var(--muted); font-size: 12px; }
@@ -153,6 +156,18 @@
     <h2>Trade statistics</h2>
     <div class="tiles" id="stats"></div>
   </section>
+
+  <section id="winsec" style="display:none">
+    <div class="h2row"><h2>Last 1 day vs last 3 days</h2><span class="muted" style="font-size:12px">closed trades, rolling 24h / 72h; excluded trades left out</span></div>
+    <div class="tablewrap"><table id="windows"></table></div>
+  </section>
+
+  <section id="rulesec" style="display:none"><details>
+    <summary>Trading rules (main portfolio, and how each shadow differs)</summary>
+    <div class="rulegrid" id="rulesmain"></div>
+    <div class="rulegrid"><h3>Shadow differences</h3></div>
+    <div class="tablewrap"><table id="rulediff"></table></div>
+  </details></section>
 
   <section id="booksec" style="display:none">
     <div class="h2row"><h2>Other markets (paper books)</h2><span class="muted" style="font-size:12px">BTC/ETH, gold and ETFs: separate paper portfolios, trend strategy on 1h bars</span></div>
@@ -415,6 +430,8 @@ function render(s) {
       <td class="num">${pct(b.pnl_total_pct)}</td><td class="num">${b.trades}</td><td class="num">${isNum(b.win_rate) ? fix(b.win_rate, 1) + "%" : "–"}</td>
       <td class="num down">${fix(b.max_drawdown, 2)}</td><td class="num">${b.open_positions}</td>
       <td class="hide-sm">${Object.entries(b.exits || {}).map(([k, v]) => `${tag(k)} ${v}`).join(" ")}</td></tr>`;
+  renderWindows(s);
+  renderRules(s);
   const bk = s.books || [];
   $("booksec").style.display = bk.length ? "" : "none";
   if (bk.length) sortable("books", bookCols, bk, bookRow);
@@ -439,6 +456,93 @@ function render(s) {
     {label: "#", key: "id", num: 1}, {label: "Token", key: "symbol"}, {label: "Source", key: "source"}, {label: "State", key: "state"},
     {label: "Size", key: "size_quote", num: 1}, {label: "Why"},
   ], s.trades, tr => `<tr><td class="num">${tr.id}</td><td>${esc(tr.symbol)}</td><td>${esc(tr.source)}</td><td>${esc(tr.state)}${tr.close_reason ? " · " + esc(tr.close_reason) : ""}</td><td class="num">${num(tr.size_quote)}</td><td class="why">${esc(tr.reject_reason || tr.reason_text)}</td></tr>`);
+}
+
+function renderWindows(s) {
+  const w = s.windows || [];
+  $("winsec").style.display = w.length ? "" : "none";
+  if (!w.length) return;
+  const cell = (x, k) => x && x[k];
+  const cols = [{label: "Portfolio", key: "name"}];
+  for (const h of [24, 72]) {
+    const n = h === 24 ? "1d" : "3d";
+    cols.push({label: `${n} trades`, num: 1, key: `t${h}`, sortVal: r => cell(r["h" + h], "trades")},
+              {label: `${n} win %`, num: 1, key: `w${h}`, sortVal: r => cell(r["h" + h], "win_rate")},
+              {label: `${n} P/L`, num: 1, key: `p${h}`, sortVal: r => cell(r["h" + h], "realized_pnl")},
+              {label: `${n} PF`, num: 1, key: `f${h}`, cls: "hide-sm", sortVal: r => cell(r["h" + h], "profit_factor")});
+  }
+  const part = x => `<td class="num">${x.trades}</td><td class="num">${isNum(x.win_rate) ? fix(x.win_rate, 1) + "%" : "–"}</td>
+    <td class="num">${x.trades ? signed(x.realized_pnl) : "–"}</td><td class="num hide-sm">${isNum(x.profit_factor) ? fix(x.profit_factor, 2) : "–"}</td>`;
+  sortable("windows", cols, w, r => `<tr><td><b>${esc(r.name)}</b></td>${part(r.h24)}${part(r.h72)}</tr>`);
+}
+
+const RULE_GROUPS = [
+  ["Entry: which tokens", [
+    ["scanner.min_age_minutes", v => `pool age ≥ ${v} min`],
+    ["scanner.max_age_minutes", v => `new pool = younger than ${dur(v)}`],
+    ["scanner.min_liquidity_usd", v => `liquidity ≥ ${fix(v, 0)} USD`],
+    ["scanner.min_volume_h1_usd", v => `1h volume ≥ ${fix(v, 0)} USD`],
+    ["scanner.min_txns_h1", v => `1h txns ≥ ${v}`],
+    ["scanner.require_new_or_spike", v => v ? "must be a new pool or a volume spike" : "new or spike not required"],
+    ["scanner.volume_spike_ratio", v => `spike = 1h volume ≥ ${v}× avg hour of last 6h`],
+    ["scanner.old_pool_min_spike_ratio", v => v >= 1000 ? "old pools: never" : `old pools need spike ≥ ${v}×`],
+    ["scanner.candidate_cooldown_minutes", v => `same token re-checked after ${dur(v)}`],
+    ["scanner.stop_loss_cooldown_minutes", v => v ? `no re-buy ${dur(v)} after a stop loss` : "re-buy after stop loss allowed"],
+    ["entry_confirm.delay_minutes", v => v ? `wait ${v} min before buying` : "buy at once"],
+    ["entry_confirm.min_change_pct", v => v === null || v === undefined ? "…at any price" : `…only if price ≥ ${v >= 0 ? "+" : ""}${v}% vs found`],
+  ]],
+  ["Entry: Rug Check", [
+    ["rugcheck.max_score_normalised", v => `risk score ≤ ${v} / 100`],
+    ["rugcheck.reject_mint_authority", v => v ? "reject mint authority" : null],
+    ["rugcheck.reject_freeze_authority", v => v ? "reject freeze authority" : null],
+    ["rugcheck.reject_rugged", v => v ? "reject rugged" : null],
+    ["rugcheck.reject_danger_risks", v => v ? "reject danger risks" : null],
+    ["rugcheck.max_single_holder_pct", v => `single holder ≤ ${v}%`],
+    ["rugcheck.max_top10_holders_pct", v => `top 10 holders ≤ ${v}%`],
+    ["rugcheck.min_lp_locked_pct", v => v ? `LP locked ≥ ${v}%` : null],
+  ]],
+  ["Size", [
+    ["max_position_pct", v => `${v}% of equity per trade`],
+    ["max_open_positions", v => `max ${v} open at once`],
+    ["cash_buffer_pct", v => `keep ${v}% cash`],
+    ["max_slippage_pct", v => `entry slippage ≤ ${v}%`],
+  ]],
+  ["Exit", [
+    ["stop_loss_pct", v => v ? `stop loss −${v}%` : "no stop loss"],
+    ["take_profit_pct", v => v ? `take profit +${v}%` : "no take profit"],
+    ["trailing_activate_pct", (v, r) => r.trailing_stop_pct ? `trailing ${r.trailing_stop_pct}% from high, arms at +${v}%` : "no trailing stop"],
+    ["trailing_floor_pct", v => v ? `trailing never below entry +${v}%` : "no trailing floor"],
+    ["max_hold_minutes", v => v ? `sell after ${dur(v)} (timeout)` : null],
+  ]],
+  ["Kill switch & costs", [
+    ["daily_loss_kill_switch_pct", v => v ? `stop for the day at −${v}%` : null],
+    ["total_loss_kill_switch_pct", v => v ? `stop at −${v}% total` : null],
+    ["paper.fee_pct", (v, r) => `fees/side: LP ${v}% + Jupiter ${r["paper.platform_fee_pct"]}% (new token ${r["paper.platform_fee_pct_new_token"]}%) + network ${r["paper.network_fee_pct"]}%`],
+    ["paper.base_slippage_pct", v => `slippage ${v}% + size impact`],
+  ]],
+];
+
+function ruleText(key, r) {
+  for (const [, items] of RULE_GROUPS) for (const [k, f] of items) if (k === key) return f(r[k], r);
+  return null;
+}
+
+function renderRules(s) {
+  const rl = s.rules;
+  $("rulesec").style.display = rl ? "" : "none";
+  if (!rl) return;
+  const r = rl.main;
+  $("rulesmain").innerHTML = RULE_GROUPS.map(([title, items]) => {
+    const li = items.map(([k, f]) => k in r ? f(r[k], r) : null).filter(Boolean).map(x => `<li>${esc(x)}</li>`).join("");
+    return `<div><h3>${esc(title)}</h3><ul>${li}</ul></div>`;
+  }).join("");
+  sortable("rulediff", [{label: "Shadow", key: "name"}, {label: "Differs from main"}], rl.shadows, d => {
+    const ch = Object.entries(d.changes).map(([k, v]) => {
+      const merged = {...r}; for (const [k2, v2] of Object.entries(d.changes)) merged[k2] = v2.this;
+      return `<div>${esc(ruleText(k, merged) || `${k} = ${v.this}`)} <span class="muted">(main: ${esc(ruleText(k, r) || String(v.main))})</span></div>`;
+    }).join("");
+    return `<tr><td><b>${esc(d.name)}</b></td><td>${ch || '<span class="muted">same rules</span>'}</td></tr>`;
+  }, "no shadows");
 }
 
 function renderHistory(s) {

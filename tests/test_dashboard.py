@@ -71,6 +71,42 @@ def test_api_state_dashboard_blocks(settings, cfg, db, notifier):
         assert c["entry_reason"].startswith("Opened AAA") and c["exit_reason"].startswith("Closed AAA")
         assert st["stats"]["trades"] == 1 and st["stats"]["win_rate"] == 100.0
         assert st["daily_pnl"] and st["daily_pnl"][-1]["trades"] == 1
+        assert st["windows"][0]["h24"]["trades"] == 1 and "stop_loss_pct" in st["rules"]["main"]
         page = client.get("/").text
         assert "PAPER MODE" in page and "prefers-color-scheme" in page and "Cannot reach the dashboard server" in page
 
+
+
+def test_recent_windows_rolling_24h_72h_and_excluded(db):
+    from datetime import datetime, timezone
+
+    from meme_agents.dashboard import recent_windows
+
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+    rows = [("2026-12-16T06:00:00+00:00", 3.0), ("2026-12-14T13:00:00+00:00", -1.0),
+            ("2026-12-12T00:00:00+00:00", -50.0), ("2026-12-16T07:00:00+00:00", 99.0)]
+    for i, (closed, pnl) in enumerate(rows, start=1):
+        db.execute("INSERT INTO trades(id,mode,mint,symbol,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                   (i, "paper", f"M{i}", f"S{i}", "closed", closed, closed))
+        db.execute("INSERT INTO positions(trade_id,mode,mint,symbol,qty,entry_price,cost,opened_at,high_water,"
+                   "last_price,status,closed_at,pnl) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (i, "paper", f"M{i}", f"S{i}", 10.0, 1.0, 10.0, closed, 1.0, 1.0, "closed", closed, pnl))
+    db.execute("UPDATE trades SET excluded_reason='bad data' WHERE id=4")
+    (w,) = recent_windows([("main", "paper")], db, now=now)
+    assert w["h24"]["trades"] == 1 and w["h24"]["realized_pnl"] == 3.0
+    assert w["h72"]["trades"] == 2 and w["h72"]["realized_pnl"] == 2.0 and w["h72"]["win_rate"] == 50.0
+
+
+def test_rules_view_lists_only_shadow_differences(cfg):
+    from meme_agents.dashboard import rules_view
+    from meme_agents.shadow import shadow_config
+
+    arm = shadow_config(cfg, "arm25", {"trailing_activate_pct": 25})
+    delay = shadow_config(cfg, "delay5", {"entry_confirm": {"delay_minutes": 5, "min_change_pct": None}})
+    rv = rules_view(cfg, [("arm25", arm), ("delay5", delay)])
+    assert rv["main"]["stop_loss_pct"] == cfg.stop_loss_pct
+    assert rv["main"]["scanner.min_liquidity_usd"] == cfg.scanner.min_liquidity_usd
+    assert rv["main"]["entry_confirm.delay_minutes"] is None
+    assert not any(k.startswith(("live.", "alerts.", "rate_limits.")) for k in rv["main"])
+    assert rv["shadows"][0]["changes"] == {"trailing_activate_pct": {"main": cfg.trailing_activate_pct, "this": 25}}
+    assert rv["shadows"][1]["changes"] == {"entry_confirm.delay_minutes": {"main": None, "this": 5}}

@@ -52,6 +52,8 @@ class Scanner:
             return False, f"chain {c.chain} has no risk checker"
         if c.price_usd <= 0:
             return False, "no price"
+        if cfg.allowed_quote_mints and c.quote_mint not in cfg.allowed_quote_mints:
+            return False, f"pool quoted in {c.quote_mint or 'an unknown token'}, not an allowed quote token"
         if c.liquidity_usd < cfg.min_liquidity_usd:
             return False, f"liquidity ${c.liquidity_usd:,.0f} < ${cfg.min_liquidity_usd:,.0f}"
         vol_h1 = c.volume_usd.get("h1", 0.0)

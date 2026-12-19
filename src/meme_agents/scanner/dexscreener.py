@@ -33,6 +33,7 @@ def pair_to_candidate(p: dict, source: str) -> Candidate:
         volume_usd={k: _f(v) for k, v in (p.get("volume") or {}).items()},
         txns_h1=int(txh1.get("buys") or 0) + int(txh1.get("sells") or 0),
         pool_created_at=datetime.fromtimestamp(created / 1000, tz=timezone.utc) if created else None,
+        quote_mint=(p.get("quoteToken") or {}).get("address") or None,
     )
 
 

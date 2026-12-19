@@ -45,6 +45,9 @@ class ScannerConfig(_Strict):
     new_pool_mint_suffix: str | None = None  # e.g. "pump": only pump.fun mints
     max_candidates_per_scan: int = 10
     dexscreener_queries: list[str] = []
+    # only pools quoted in these tokens (e.g. SOL, USDC); empty = any. #38: pools quoted in another meme coin
+    # (CALYPSO/ANT, ASTRA/OPENAI) had no USD price on DexScreener, and their USD value moves with that coin too
+    allowed_quote_mints: list[str] = []
 
 
 class RugCheckConfig(_Strict):

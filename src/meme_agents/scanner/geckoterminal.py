@@ -52,6 +52,7 @@ def parse_pools(payload: dict, chain: str, source: str) -> list[Candidate]:
                 volume_usd=vol,
                 txns_h1=int(tx_h1.get("buys") or 0) + int(tx_h1.get("sells") or 0),
                 pool_created_at=datetime.fromisoformat(created.replace("Z", "+00:00")) if created else None,
+                quote_mint=_strip(((rel.get("quote_token") or {}).get("data") or {}).get("id"), chain) or None,
             )
         )
     return out

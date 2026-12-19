@@ -65,6 +65,7 @@ scanner:
   allowed_quote_mints:               # #38: only SOL- or USDC-quoted pools (others had no USD price on DexScreener)
     - So11111111111111111111111111111111111111112    # SOL
     - EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v   # USDC
+  thin_pool_liquidity_usd: 1000      # mark prices from a DexScreener pool below this are cross-checked on GeckoTerminal
 
 rugcheck:
   max_score_normalised: 30     # 0..100, higher = riskier

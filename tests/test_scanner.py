@@ -242,3 +242,33 @@ def test_gecko_fallback_failure_keeps_the_dexscreener_prices():
                       transport=fixture_transport({"/tokens/multi/": {"unexpected": True}}))
     out = DexScreenerPriceFeed(dex, fallback=GeckoTerminalPriceFeed(gecko)).quotes(["OK", "GONE"])
     assert set(out) == {"OK"}
+
+
+def _feed_with(dex_pairs, gecko_rows, thin=1000):
+    from meme_agents.scanner.geckoterminal import GeckoTerminalPriceFeed
+
+    dex = ApiClient("https://api.dexscreener.com", per_second=1000,
+                    transport=fixture_transport({"/tokens/v1/": dex_pairs}))
+    gecko = ApiClient("https://api.geckoterminal.com/api/v2", per_second=1000,
+                      transport=fixture_transport({"/tokens/multi/": _gecko_tokens(*gecko_rows)}))
+    return DexScreenerPriceFeed(dex, fallback=GeckoTerminalPriceFeed(gecko), thin_liquidity_usd=thin)
+
+
+def test_thin_pool_price_is_replaced_by_a_better_backed_one():
+    # #38: ULTIMA, DexScreener had only a ~$50 pool at 0.0000867; GeckoTerminal 0.0000127 on ~$4,090
+    thin = {"chainId": "solana", "baseToken": {"address": "ULTIMA"}, "priceUsd": "0.0000867", "liquidity": {"usd": 50}}
+    out = _feed_with([thin], [("ULTIMA", "0.0000127", "4090")]).quotes(["ULTIMA"])
+    assert out["ULTIMA"].price_usd == 0.0000127 and out["ULTIMA"].liquidity_usd == 4090
+
+
+def test_thin_pool_price_is_kept_after_a_real_rug():
+    # every pool is thin after a rug: the low price must stay so the stop loss fires
+    rugged = {"chainId": "solana", "baseToken": {"address": "RUG"}, "priceUsd": "0.00001", "liquidity": {"usd": 300}}
+    out = _feed_with([rugged], [("RUG", "0.0002", "120")]).quotes(["RUG"])
+    assert out["RUG"].price_usd == 0.00001
+
+
+def test_thick_pool_is_not_cross_checked():
+    ok = {"chainId": "solana", "baseToken": {"address": "OK"}, "priceUsd": "0.5", "liquidity": {"usd": 30000}}
+    out = _feed_with([ok], [("OK", "9.9", "99999")]).quotes(["OK"])
+    assert out["OK"].price_usd == 0.5

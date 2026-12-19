@@ -48,6 +48,9 @@ class ScannerConfig(_Strict):
     # only pools quoted in these tokens (e.g. SOL, USDC); empty = any. #38: pools quoted in another meme coin
     # (CALYPSO/ANT, ASTRA/OPENAI) had no USD price on DexScreener, and their USD value moves with that coin too
     allowed_quote_mints: list[str] = []
+    # mark prices: a DexScreener pool below this liquidity is cross-checked with GeckoTerminal, whose price wins
+    # when it is backed by more liquidity (0 = off)
+    thin_pool_liquidity_usd: float = 1000
 
 
 class RugCheckConfig(_Strict):

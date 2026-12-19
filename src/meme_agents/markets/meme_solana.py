@@ -47,7 +47,8 @@ def build_meme_solana(
         dexscreener_queries=cfg.scanner.dexscreener_queries,
     )
     feed = price_feed or DexScreenerPriceFeed(dex, cfg.scanner.chain,
-                                              fallback=GeckoTerminalPriceFeed(gecko, cfg.scanner.chain))
+                                              fallback=GeckoTerminalPriceFeed(gecko, cfg.scanner.chain),
+                                              thin_liquidity_usd=cfg.scanner.thin_pool_liquidity_usd)
     rug = RugCheckAgent(rugcheck_client or RugCheckClient(ApiClient(RUGCHECK_BASE, rl.rugcheck_per_sec,
                                                                     cache_ttl_s=300)), effective_rugcheck(cfg))
     return MemeSolanaMarket(sources=sources, price_feed=feed, gate=rug, venue=cfg.scanner.chain)

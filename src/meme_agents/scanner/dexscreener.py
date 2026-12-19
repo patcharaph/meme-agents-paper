@@ -62,10 +62,12 @@ def best_pairs_by_token(pairs: list[dict], chain: str) -> dict[str, dict]:
 class DexScreenerPriceFeed:
     """Batch price lookups for tokens we already know (open positions, pre-trade re-quote)."""
 
-    def __init__(self, client: ApiClient, chain: str = "solana", fallback: PriceFeed | None = None):
+    def __init__(self, client: ApiClient, chain: str = "solana", fallback: PriceFeed | None = None,
+                 thin_liquidity_usd: float = 0):
         self.client = client
         self.chain = chain
-        self.fallback = fallback  # asked only for the mints left without a price here
+        self.fallback = fallback  # asked for the mints left without a price here, and for thin pools
+        self.thin_liquidity_usd = thin_liquidity_usd
 
     def quotes(self, mints: list[str]) -> dict[str, Quote]:
         out: dict[str, Quote] = {}
@@ -87,11 +89,19 @@ class DexScreenerPriceFeed:
                         liquidity_usd=liquidity,
                     )
         missing = [m for m in mints if m not in out]
-        if missing and self.fallback is not None:
+        # #38: for ULTIMA DexScreener returned only a ~$50 pool, priced ~7x off the traded pool. A thin pool's
+        # price is replaced only by one backed by more liquidity: after a real rug every pool is thin, and
+        # that price must still reach the stop loss.
+        thin = [m for m in out if out[m].liquidity_usd < self.thin_liquidity_usd]
+        if (missing or thin) and self.fallback is not None:
             try:
-                out.update(self.fallback.quotes(missing))
+                alt = self.fallback.quotes(missing + thin)
             except SourceError as e:
-                log.warning("fallback price feed failed for %d mints: %s", len(missing), e)
+                log.warning("fallback price feed failed for %d mints: %s", len(missing + thin), e)
+                alt = {}
+            for m, q in alt.items():
+                if m not in out or q.liquidity_usd > out[m].liquidity_usd:
+                    out[m] = q
         return out
 
     def sol_usd(self) -> float:

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from ..http import ApiClient, SourceError
 from ..models import Candidate, Quote
+
+if TYPE_CHECKING:
+    from ..markets.base import PriceFeed
+
+log = logging.getLogger(__name__)
 
 DEXSCREENER_BASE = "https://api.dexscreener.com"
 SOL_MINT = "So11111111111111111111111111111111111111112"
@@ -55,9 +62,10 @@ def best_pairs_by_token(pairs: list[dict], chain: str) -> dict[str, dict]:
 class DexScreenerPriceFeed:
     """Batch price lookups for tokens we already know (open positions, pre-trade re-quote)."""
 
-    def __init__(self, client: ApiClient, chain: str = "solana"):
+    def __init__(self, client: ApiClient, chain: str = "solana", fallback: PriceFeed | None = None):
         self.client = client
         self.chain = chain
+        self.fallback = fallback  # asked only for the mints left without a price here
 
     def quotes(self, mints: list[str]) -> dict[str, Quote]:
         out: dict[str, Quote] = {}
@@ -78,6 +86,12 @@ class DexScreenerPriceFeed:
                         price_native=_f(p.get("priceNative")) or None,
                         liquidity_usd=liquidity,
                     )
+        missing = [m for m in mints if m not in out]
+        if missing and self.fallback is not None:
+            try:
+                out.update(self.fallback.quotes(missing))
+            except SourceError as e:
+                log.warning("fallback price feed failed for %d mints: %s", len(missing), e)
         return out
 
     def sol_usd(self) -> float:

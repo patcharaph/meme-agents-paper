@@ -203,3 +203,42 @@ def test_sources_read_the_quote_token():
 
     p = {"chainId": "solana", "baseToken": {"address": "X"}, "quoteToken": {"address": "ANTmint"}, "priceUsd": "1"}
     assert pair_to_candidate(p, "s").quote_mint == "ANTmint"
+
+
+def _gecko_tokens(*rows):
+    return {"data": [{"attributes": {"address": a, "price_usd": p, "total_reserve_in_usd": r}} for a, p, r in rows]}
+
+
+def test_gecko_fallback_prices_only_the_mints_dexscreener_left_out():
+    # #38: CALYPSO's pool is quoted in another meme coin, so DexScreener has no USD price for it
+    from meme_agents.scanner.geckoterminal import GeckoTerminalPriceFeed
+
+    calypso = {"chainId": "solana", "baseToken": {"address": "CALYPSO"}, "priceUsd": None, "liquidity": None}
+    ok = {"chainId": "solana", "baseToken": {"address": "OK"}, "priceUsd": "0.5", "liquidity": {"usd": 30000}}
+    dex = ApiClient("https://api.dexscreener.com", per_second=1000,
+                    transport=fixture_transport({"/tokens/v1/": [calypso, ok]}))
+    seen = []
+
+    def gecko_route(request: httpx.Request):
+        seen.append(request.url.path)
+        return httpx.Response(200, json=_gecko_tokens(("CALYPSO", "0.000245", "36464.0"), ("DEAD", "0.1", "0")))
+
+    gecko = ApiClient("https://api.geckoterminal.com/api/v2", per_second=1000,
+                      transport=httpx.MockTransport(gecko_route))
+    out = DexScreenerPriceFeed(dex, fallback=GeckoTerminalPriceFeed(gecko)).quotes(["CALYPSO", "OK", "DEAD"])
+    assert out["OK"].price_usd == 0.5  # DexScreener still wins where it has a price
+    assert out["CALYPSO"].price_usd == 0.000245 and out["CALYPSO"].liquidity_usd == 36464.0
+    assert "DEAD" not in out  # no liquidity: no price, as with DexScreener
+    assert seen == ["/api/v2/networks/solana/tokens/multi/CALYPSO,DEAD"]
+
+
+def test_gecko_fallback_failure_keeps_the_dexscreener_prices():
+    from meme_agents.scanner.geckoterminal import GeckoTerminalPriceFeed
+
+    ok = {"chainId": "solana", "baseToken": {"address": "OK"}, "priceUsd": "0.5", "liquidity": {"usd": 30000}}
+    dex = ApiClient("https://api.dexscreener.com", per_second=1000,
+                    transport=fixture_transport({"/tokens/v1/": [ok]}))
+    gecko = ApiClient("https://api.geckoterminal.com/api/v2", per_second=1000,
+                      transport=fixture_transport({"/tokens/multi/": {"unexpected": True}}))
+    out = DexScreenerPriceFeed(dex, fallback=GeckoTerminalPriceFeed(gecko)).quotes(["OK", "GONE"])
+    assert set(out) == {"OK"}

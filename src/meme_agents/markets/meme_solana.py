@@ -1,4 +1,4 @@
-"""First adapter: Solana meme coins. Sources GeckoTerminal/DexScreener, prices DexScreener, gate RugCheck.
+"""First adapter: Solana meme coins. Sources GeckoTerminal/DexScreener, prices DexScreener (GeckoTerminal fallback), gate RugCheck.
 
 This is the wiring that used to live inline in runtime.build_runtime; behaviour is unchanged.
 """
@@ -13,7 +13,7 @@ from ..config import RiskConfig, effective_rugcheck
 from ..http import ApiClient
 from ..scanner.base import ScannerSource, SourceRegistry, default_registry
 from ..scanner.dexscreener import DEXSCREENER_BASE, DexScreenerPriceFeed
-from ..scanner.geckoterminal import GECKO_BASE, GECKO_HEADERS
+from ..scanner.geckoterminal import GECKO_BASE, GECKO_HEADERS, GeckoTerminalPriceFeed
 from .base import EntryGate, PriceFeed
 
 ASSET_CLASS = "crypto_meme"
@@ -46,7 +46,8 @@ def build_meme_solana(
         cfg.scanner.sources, gecko=gecko, dexscreener=dex, chain=cfg.scanner.chain,
         dexscreener_queries=cfg.scanner.dexscreener_queries,
     )
-    feed = price_feed or DexScreenerPriceFeed(dex, cfg.scanner.chain)
+    feed = price_feed or DexScreenerPriceFeed(dex, cfg.scanner.chain,
+                                              fallback=GeckoTerminalPriceFeed(gecko, cfg.scanner.chain))
     rug = RugCheckAgent(rugcheck_client or RugCheckClient(ApiClient(RUGCHECK_BASE, rl.rugcheck_per_sec,
                                                                     cache_ttl_s=300)), effective_rugcheck(cfg))
     return MemeSolanaMarket(sources=sources, price_feed=feed, gate=rug, venue=cfg.scanner.chain)

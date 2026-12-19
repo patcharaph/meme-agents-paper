@@ -130,6 +130,9 @@ shadows:
     scanner:                   # 16 Dec, new_pool-only trades: 5m pace (5m vol x12 / 1h vol) 1-2 won +44 (n=14) in main
       new_pool_min_m5_pace: 1.0  # and +34 (n=29) in old_rules; below 1 lost -183 / -235. Non-pump mints: avg -13.4%.
       new_pool_mint_suffix: pump # Found on the same data it is tested against later: a hypothesis, not a result.
+  spike2:                      # #38: old_rules changes 3 rules at once; this one varies only the old-pool spike
+    scanner:                   # (x2 instead of x3), so its effect can be read on its own against main.
+      old_pool_min_spike_ratio: 2.0
 
 # --- market books: other assets as SEPARATE paper portfolios (always paper; no live path exists) ---
 # strategy: trend-following on closed 1h bars (fast EMA > slow EMA, close > slow EMA, close >= N-bar high);

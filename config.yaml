@@ -62,6 +62,9 @@ scanner:
   stop_loss_cooldown_minutes: 1440   # no re-buy for 24h after a stop loss on that token (0 disables)
   old_pool_min_spike_ratio: 3.0      # pools older than max_age_minutes need at least this spike
   max_candidates_per_scan: 10
+  allowed_quote_mints:               # #38: only SOL- or USDC-quoted pools (others had no USD price on DexScreener)
+    - So11111111111111111111111111111111111111112    # SOL
+    - EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v   # USDC
 
 rugcheck:
   max_score_normalised: 30     # 0..100, higher = riskier

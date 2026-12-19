@@ -20,11 +20,12 @@ def load_fixture(name: str):
 
 
 def make_candidate(mint="MintAAA", symbol="AAA", price=1.0, liquidity=100_000.0, vol_h1=50_000.0, vol_h6=60_000.0,
-                   txns=500, age_min=60.0, source="fake", chain="solana") -> Candidate:
+                   txns=500, age_min=60.0, source="fake", chain="solana",
+                   quote_mint="So11111111111111111111111111111111111111112") -> Candidate:
     return Candidate(
         chain=chain, mint=mint, pair=f"pair-{mint}", symbol=symbol, source=source, price_usd=price,
         liquidity_usd=liquidity, volume_usd={"h1": vol_h1, "h6": vol_h6}, txns_h1=txns,
-        pool_created_at=utcnow() - timedelta(minutes=age_min),
+        pool_created_at=utcnow() - timedelta(minutes=age_min), quote_mint=quote_mint,
     )
 
 

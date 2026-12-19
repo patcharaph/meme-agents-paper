@@ -182,6 +182,29 @@ def test_new_pool_pace_and_mint_suffix_filters():
     assert Scanner([], ScannerConfig()).check(cand("Fxyz", m5=0), now) == (True, "")
 
 
+def test_only_pools_quoted_in_allowed_tokens_pass():
+    # #38: CALYPSO's pool was quoted in ANT (another meme coin) and had no USD price after the buy
+    cfg = ScannerConfig(min_age_minutes=0, allowed_quote_mints=[SOL_MINT])
+    sol = make_candidate(mint="SOLPAIR")
+    meme = make_candidate(mint="MEMEPAIR", quote_mint="ANTmint")
+    unknown = make_candidate(mint="UNKNOWN", quote_mint=None)
+    res = Scanner([FakeSource([sol, meme, unknown])], cfg).scan()
+    assert [c.mint for c in res.candidates] == ["SOLPAIR"]
+    assert Scanner([], cfg).check(meme, utcnow())[1] == "pool quoted in ANTmint, not an allowed quote token"
+    # empty list = filter off
+    off = Scanner([FakeSource([make_candidate(mint="M2", quote_mint="ANTmint")])], ScannerConfig(min_age_minutes=0))
+    assert [c.mint for c in off.scan().candidates] == ["M2"]
+
+
+def test_sources_read_the_quote_token():
+    cands = parse_pools(load_fixture("geckoterminal_new_pools.json"), "solana", "geckoterminal_new")
+    assert cands[0].quote_mint == SOL_MINT
+    from meme_agents.scanner.dexscreener import pair_to_candidate
+
+    p = {"chainId": "solana", "baseToken": {"address": "X"}, "quoteToken": {"address": "ANTmint"}, "priceUsd": "1"}
+    assert pair_to_candidate(p, "s").quote_mint == "ANTmint"
+
+
 def _gecko_tokens(*rows):
     return {"data": [{"attributes": {"address": a, "price_usd": p, "total_reserve_in_usd": r}} for a, p, r in rows]}
 

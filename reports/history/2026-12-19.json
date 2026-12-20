@@ -3,10 +3,10 @@
   "timezone": "Asia/Bangkok",
   "mode": "paper",
   "currency": "USD",
-  "equity": 703.769075,
+  "equity": 703.279042,
   "starting_equity": 1000.0,
-  "pnl_day": -27.261496,
-  "pnl_total": -296.230925,
+  "pnl_day": -27.751528,
+  "pnl_total": -296.720958,
   "trades": 183,
   "wins": 58,
   "losses": 125,
@@ -16,5 +16,5 @@
   "running_status": "running",
   "last_error": "executor:other",
   "kill_switch": null,
-  "generated_at": "2026-12-19T23:55:04+07:00"
+  "generated_at": "2026-12-19T23:56:01+07:00"
 }

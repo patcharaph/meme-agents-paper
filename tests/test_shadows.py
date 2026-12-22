@@ -176,3 +176,22 @@ def test_entry_confirm_is_refused_for_the_main_bot_and_unset_keeps_old_versions(
     cfg.entry_confirm = EntryConfirmConfig(delay_minutes=5)
     with pytest.raises(ValueError, match="only supported in shadows"):
         paper_runtime(settings, cfg, db, notifier, [], prices={})
+
+
+def test_repo_config_old7d_shadow_takes_only_spikes_on_week_old_pools(settings, db, notifier):
+    from pathlib import Path
+
+    from meme_agents.config import load_risk_config
+
+    cfg = load_risk_config(Path(__file__).resolve().parents[1] / "config.yaml", settings)
+    cfg.mode = "paper"
+    cfg.shadows = {"old7d": cfg.shadows["old7d"]}
+    week_x5 = make_candidate(mint="WEEK", symbol="WEEK", age_min=60 * 24 * 8, vol_h1=25_000, vol_h6=30_000)  # x5
+    day_x5 = make_candidate(mint="DAY", symbol="DAY", age_min=60 * 24 * 3, vol_h1=25_000, vol_h6=30_000)  # x5
+    new = make_candidate(mint="NEW", symbol="NEW", age_min=60)
+    rt, src, feed = paper_runtime(settings, cfg, db, notifier, [week_x5, day_x5, new],
+                                  prices={"WEEK": 1.0, "DAY": 1.0, "NEW": 1.0})
+    (book,) = rt.orchestrator.shadows
+    rt.orchestrator.scan_once()
+    assert {p.mint for p in book.executor.get_positions()} == {"WEEK"}
+    assert "NEW" in {p.mint for p in rt.executor.get_positions()}  # the main bot still takes new pools

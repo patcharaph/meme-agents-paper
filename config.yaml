@@ -119,14 +119,7 @@ shadows:
   new_only:                    # #25: new pools only. Old pools enter only on a volume spike, and on the first 55
     scanner:                   # paper trades spike entries won 1 of 20 (-141.6 USD). 1000 = never reached.
       old_pool_min_spike_ratio: 1000
-  confirm10:                   # #25: wait 10 min after a candidate passes, then buy only if the price is >= the price
-    entry_confirm:             # it was found at. Replay of 78 past entries on recorded ticks: avg -5.8% -> +0.6% per
-      delay_minutes: 10        # trade (30 trades left). Small sample: a hypothesis to test live, not a result.
-      min_change_pct: 0
-  delay5:                      # #25: same, but buy after 5 min at any price (replay: avg -5.8% -> 0.0%, all 78 kept).
-    entry_confirm:             # Tells apart "skip the first minutes" from "need the price to hold".
-      delay_minutes: 5
-      min_change_pct: null
+  # confirm10 and delay5 (#31, entry_confirm) removed 22 Dec: -5.0 USD/trade (n=52) and -3.5 USD/trade (n=95)
   pace:                        # new-pool entries only while trading speeds up, pump.fun mints only. Spike entries as main.
     scanner:                   # 16 Dec, new_pool-only trades: 5m pace (5m vol x12 / 1h vol) 1-2 won +44 (n=14) in main
       new_pool_min_m5_pace: 1.0  # and +34 (n=29) in old_rules; below 1 lost -183 / -235. Non-pump mints: avg -13.4%.

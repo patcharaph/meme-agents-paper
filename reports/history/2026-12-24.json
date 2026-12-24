@@ -1,0 +1,20 @@
+{
+  "date": "2026-12-24",
+  "timezone": "Asia/Bangkok",
+  "mode": "paper",
+  "currency": "USD",
+  "equity": 599.543613,
+  "starting_equity": 1000.0,
+  "pnl_day": -23.783772,
+  "pnl_total": -400.456387,
+  "trades": 248,
+  "wins": 77,
+  "losses": 171,
+  "win_rate": 31.05,
+  "max_drawdown": 19.948,
+  "open_positions": 0,
+  "running_status": "running",
+  "last_error": "executor:other",
+  "kill_switch": null,
+  "generated_at": "2026-12-24T23:55:04+07:00"
+}

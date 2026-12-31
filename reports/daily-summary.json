@@ -1,17 +1,17 @@
 {
-  "date": "2026-12-30",
+  "date": "2026-12-31",
   "timezone": "Asia/Bangkok",
   "mode": "paper",
   "currency": "USD",
   "equity": 499.492668,
   "starting_equity": 1000.0,
-  "pnl_day": -24.432544,
+  "pnl_day": 0.0,
   "pnl_total": -500.507332,
   "trades": 352,
   "wins": 113,
   "losses": 239,
   "win_rate": 32.1,
-  "max_drawdown": 32.3289,
+  "max_drawdown": 28.9483,
   "open_positions": 0,
   "running_status": "kill_switch",
   "last_error": "kill_switch:kill_switch",
@@ -24,5 +24,5 @@
     "equity": 499.9987453413396,
     "drop_pct": 50.0
   },
-  "generated_at": "2026-12-30T23:55:04+07:00"
+  "generated_at": "2026-12-31T23:55:03+07:00"
 }
